@@ -31,6 +31,14 @@ func (m *TForm1) initTray() {
 	separator := lcl.NewMenuItem(m)
 	separator.SetCaption("-")
 	m.trayMenu.Items().Add(separator)
+
+	// 游戏以管理员身份运行时，普通权限的钩子收不到它的按键；提供一键提权重启
+	if canRelaunchAsAdmin() && !isElevated() {
+		adminItem := lcl.NewMenuItem(m)
+		adminItem.SetCaption("以管理员身份重启（游戏热键）")
+		adminItem.SetOnClick(func(lcl.IObject) { m.relaunchElevated() })
+		m.trayMenu.Items().Add(adminItem)
+	}
 	m.trayMenu.Items().Add(exitItem)
 
 	m.trayIcon = lcl.NewTrayIcon(m)
@@ -88,16 +96,14 @@ func (m *TForm1) releaseRuntime() {
 		m.recording = false
 		uninstallRecorder()
 		stopMouseHook()
+		stopKeyboardHook()
 		m.recTimer.SetEnabled(false)
 	}
-	if m.hotkeySet {
-		unregisterHotKey(uintptr(m.Handle()), hotkeyID)
-		m.hotkeySet = false
-	}
-	if m.recordHotkeySet {
-		unregisterHotKey(uintptr(m.Handle()), recordHotkeyID)
-		m.recordHotkeySet = false
-	}
+	stopHotkeyHook()
+	unregisterHotKey(uintptr(m.Handle()), hotkeyID)
+	unregisterHotKey(uintptr(m.Handle()), recordHotkeyID)
+	m.hotkeySet = false
+	m.recordHotkeySet = false
 	if m.trayIcon != nil {
 		m.trayIcon.SetVisible(false)
 	}
@@ -108,4 +114,17 @@ func (m *TForm1) exitApplication() {
 	m.forceExit = true
 	m.releaseRuntime()
 	m.Close()
+}
+
+// relaunchElevated 以管理员身份重启，解决游戏以管理员运行时的热键 / 录制失灵。
+func (m *TForm1) relaunchElevated() {
+	if isElevated() {
+		m.showHint("当前已经是管理员权限", false)
+		return
+	}
+	if relaunchAsAdmin() {
+		m.exitApplication()
+		return
+	}
+	m.showHint("未能以管理员身份重启，可能取消了 UAC 授权", true)
 }

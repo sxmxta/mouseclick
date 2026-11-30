@@ -19,7 +19,7 @@ import (
 
 const (
 	hotkeyID              = 1
-	recordHotkeyID        = 2 // 录制热键，与启停热键分开注册
+	recordHotkeyID        = 2      // 录制热键，与启停热键分开注册
 	modNoRepeat           = 0x4000 // MOD_NOREPEAT，按住热键时不重复触发
 	defaultRate           = 20     // 默认 20 次/秒
 	minRate               = 1
@@ -99,6 +99,7 @@ type TForm1 struct {
 	EditRepeat   lcl.IEdit
 	ComboAct     lcl.IComboBox
 	ComboBtn     lcl.IComboBox
+	ComboKey     lcl.IComboBox
 	ComboLoop    lcl.IComboBox
 	ComboRecKey  lcl.IComboBox
 	LabelRecKey  lcl.ILabel
@@ -127,6 +128,8 @@ type TForm1 struct {
 	LabelPosEnd   lcl.ILabel
 	LabelPosX2    lcl.ILabel
 	LabelPosY2    lcl.ILabel
+	LabelKeyCap   lcl.ILabel
+	LabelKeyTip   lcl.ILabel
 	LabelBtn      lcl.ILabel
 	LabelParam    lcl.ILabel
 	LabelParamTip lcl.ILabel
@@ -156,7 +159,6 @@ type TForm1 struct {
 	recTimer     lcl.ITimer
 	recLeft      int
 	recording    bool
-	recCount     int32
 	hintHoldTill time.Time
 }
 
@@ -288,6 +290,10 @@ func (m *TForm1) OnShow(sender lcl.IObject) {
 	}
 	m.shown = true
 	m.initTray()
+	// 先装全局键盘钩子：游戏里 RegisterHotKey 收不到按键，钩子能收到
+	if !startHotkeyHook(uintptr(m.Handle())) {
+		recLog("hotkey hook unavailable, fallback to RegisterHotKey")
+	}
 	if !m.applyHotkey(m.hotkeyVK, m.hotkeyMod, m.hotkeyName) {
 		m.showHint("热键 "+m.hotkeyName+" 注册失败，可能被其他程序占用，请换一个", true)
 	}
@@ -680,6 +686,17 @@ func (m *TForm1) syncRecKeyCombo(name string) {
 }
 
 func (m *TForm1) applyRecordHotkey(vk, mod uint32, name string) bool {
+	if hotkeyHookInstalled() {
+		// 早期钩子安装失败时可能注册过系统热键，切到钩子模式前先注销，避免双重触发
+		unregisterHotKey(uintptr(m.Handle()), recordHotkeyID)
+		setHotkeyBinding(recordHotkeyID, vk, mod)
+		m.recordHotkeySet = true
+		m.recordHotkeyVK = vk
+		m.recordHotkeyMod = mod
+		m.recordHotkeyName = name
+		recLog("record hotkey ok (hook): %s vk=%d mod=0x%x", name, vk, mod)
+		return true
+	}
 	if m.recordHotkeySet {
 		unregisterHotKey(uintptr(m.Handle()), recordHotkeyID)
 		m.recordHotkeySet = false
@@ -697,6 +714,18 @@ func (m *TForm1) applyRecordHotkey(vk, mod uint32, name string) bool {
 }
 
 func (m *TForm1) applyHotkey(vk, mod uint32, name string) bool {
+	if hotkeyHookInstalled() {
+		// 早期钩子安装失败时可能注册过系统热键，切到钩子模式前先注销，避免双重触发
+		unregisterHotKey(uintptr(m.Handle()), hotkeyID)
+		setHotkeyBinding(hotkeyID, vk, mod)
+		m.hotkeySet = true
+		m.hotkeyVK = vk
+		m.hotkeyMod = mod
+		m.hotkeyName = name
+		m.updateHotkeyTexts()
+		recLog("start hotkey ok (hook): %s vk=%d mod=0x%x", name, vk, mod)
+		return true
+	}
 	if m.hotkeySet {
 		unregisterHotKey(uintptr(m.Handle()), hotkeyID)
 		m.hotkeySet = false

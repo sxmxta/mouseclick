@@ -9,3 +9,11 @@ func registerHotKey(hwnd uintptr, id int32, vk, mod uint32) bool {
 
 func unregisterHotKey(hwnd uintptr, id int32) {
 }
+
+func startHotkeyHook(hwnd uintptr) bool { return false }
+
+func stopHotkeyHook() {}
+
+func hotkeyHookInstalled() bool { return false }
+
+func setHotkeyBinding(id int32, vk, mod uint32) {}

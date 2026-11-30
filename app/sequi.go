@@ -28,6 +28,17 @@ const (
 	seqCtrl2Width         = 92
 )
 
+// 动作下拉的顺序：索引与常量一一对应，新增动作只能追加在末尾，避免旧脚本错位
+const (
+	actClickIndex = iota
+	actHoldIndex
+	actDragIndex
+	actWheelIndex
+	actKeyIndex
+)
+
+var seqActionNames = []string{"点击", "长按", "拖拽", "滚轮", "按键"}
+
 // initSequenceUI 创建脚本模式所需的全部控件。这些控件不在 Designer 布局里，
 // 只在脚本模式显示，不影响现有的单击/双击界面。
 func (m *TForm1) initSequenceUI() {
@@ -114,7 +125,7 @@ func (m *TForm1) initSequenceUI() {
 	m.BtnRecord = m.seqButton(p, "● 录制", seqCtrl2X, 1, seqCtrl2Width, 22, func(lcl.IObject) { m.toggleRecord() })
 
 	m.seqLabel(p, "动作", seqContentLeft, 226, seqLabelWidth)
-	m.ComboAct = m.seqCombo(p, []string{"点击", "长按", "拖拽", "滚轮"}, 0, seqCtrlX, 218, 120, nil)
+	m.ComboAct = m.seqCombo(p, seqActionNames, actClickIndex, seqCtrlX, 218, 120, nil)
 	m.LabelBtn = m.seqLabel(p, "按键", seqLabel2X, 226, seqLabel2Width)
 	m.ComboBtn = m.seqCombo(p, []string{"左键", "中键", "右键"}, 0, seqCtrl2X, 218, seqCtrl2Width, nil)
 
@@ -127,6 +138,25 @@ func (m *TForm1) initSequenceUI() {
 	m.LabelPosY1 = m.seqLabel(p, "Y", 168, 282, 16)
 	m.EditY = m.seqEdit(p, "", 184, 274, 72)
 	m.BtnPickFrom = m.seqButton(p, "取点", seqCtrl2X, 272, seqCtrl2Width, 28, func(lcl.IObject) { m.pickCursor(0) })
+
+	// 键盘步骤的按键输入：和位置行共用一块区域，按动作类型显隐
+	m.LabelKeyCap = m.seqLabel(p, "键", seqContentLeft, 282, 60)
+	m.ComboKey = lcl.NewComboBox(m)
+	m.ComboKey.SetStyle(types.CsDropDown)
+	for _, name := range keyPresetNames() {
+		m.ComboKey.Items().Add(name)
+	}
+	m.ComboKey.SetText("A")
+	m.ComboKey.SetLeft(seqCtrlX)
+	m.ComboKey.SetTop(274)
+	m.ComboKey.SetWidth(140)
+	m.ComboKey.SetHeight(24)
+	m.ComboKey.SetParent(p)
+	m.ComboKey.SetVisible(false)
+	m.LabelKeyCap.SetVisible(false)
+	m.LabelKeyTip = m.seqLabel(p, "可输入 Ctrl+C、F5、A 等", 240, 282, 128)
+	m.LabelKeyTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
+	m.LabelKeyTip.SetVisible(false)
 
 	m.LabelPosEnd = m.seqLabel(p, "终点", seqContentLeft, 314, 60)
 	m.LabelPosX2 = m.seqLabel(p, "X", 76, 314, 16)
@@ -263,7 +293,7 @@ func (m *TForm1) seqHead(parent lcl.IWinControl, text string, top int32) lcl.ILa
 }
 
 func (m *TForm1) seqWithEnd() bool {
-	return m.ComboAct != nil && m.ComboAct.ItemIndex() == 2
+	return m.ComboAct != nil && m.ComboAct.ItemIndex() == actDragIndex
 }
 
 // setSeqTip ② 下方的说明行：普通提示灰色，校验错误用红色，避免漏看
@@ -287,31 +317,36 @@ func (m *TForm1) updateLoopUI() {
 	m.EditLoopCnt.SetEnabled(m.ComboLoop.ItemIndex() == 1)
 }
 
-// updateActionUI 动作变了就改标签、说明和显隐：滚轮不要按键，非拖拽不要终点
+// updateActionUI 动作变了就改标签、说明和显隐：滚轮 / 按键不要鼠标按键，非拖拽不要终点
 func (m *TForm1) updateActionUI() {
 	if m.ComboAct == nil {
 		return
 	}
 	idx := m.ComboAct.ItemIndex()
+	isKey := idx == actKeyIndex
 	var desc, paramCap, paramTip, posCap string
 	posCap = "位置"
 	switch idx {
-	case 1:
+	case actHoldIndex:
 		desc = "长按：按住不放，保持指定毫秒后松开；留空 = 当前光标"
 		paramCap = "长按"
 		paramTip = "毫秒"
 		m.BtnPickFrom.SetCaption("取点")
-	case 2:
+	case actDragIndex:
 		desc = "拖拽：在起点按下不放，移到终点后再松开"
 		paramCap = "步数"
 		paramTip = "分几次移动（2–60，越大越慢）"
 		posCap = "起点"
 		m.BtnPickFrom.SetCaption("取起点")
-	case 3:
+	case actWheelIndex:
 		desc = "滚轮：在坐标处滚动，不需要选按键；留空 = 当前光标"
 		paramCap = "档数"
 		paramTip = "正数向上，负数向下"
 		m.BtnPickFrom.SetCaption("取点")
+	case actKeyIndex:
+		desc = "按键：按一次指定键，支持 Ctrl+C、Shift+F5 这类组合键"
+		paramCap = "按住"
+		paramTip = "毫秒（默认 30）"
 	default:
 		desc = "点击：在坐标处按一次（默认 30ms）；留空 = 当前光标"
 		paramCap = "按住"
@@ -322,9 +357,21 @@ func (m *TForm1) updateActionUI() {
 	m.LabelPosStart.SetCaption(posCap)
 	m.LabelParam.SetCaption(paramCap)
 	m.LabelParamTip.SetCaption(paramTip)
-	showBtn := idx != 3
+
+	showBtn := idx != actWheelIndex && !isKey
 	m.LabelBtn.SetVisible(showBtn)
 	m.ComboBtn.SetVisible(showBtn)
+
+	showPos := !isKey
+	m.LabelPosStart.SetVisible(showPos)
+	m.LabelPosX1.SetVisible(showPos)
+	m.LabelPosY1.SetVisible(showPos)
+	m.EditX.SetVisible(showPos)
+	m.EditY.SetVisible(showPos)
+	m.BtnPickFrom.SetVisible(showPos)
+	m.LabelKeyCap.SetVisible(isKey)
+	m.ComboKey.SetVisible(isKey)
+	m.LabelKeyTip.SetVisible(isKey)
 
 	m.layoutSeqFields()
 	m.layoutSeqWindow()
@@ -471,13 +518,16 @@ func (m *TForm1) writeStepFields(st seqStep) {
 	m.loadingConfig = true
 	switch st.Action {
 	case actHold:
-		m.ComboAct.SetItemIndex(1)
+		m.ComboAct.SetItemIndex(actHoldIndex)
 	case actDrag:
-		m.ComboAct.SetItemIndex(2)
+		m.ComboAct.SetItemIndex(actDragIndex)
 	case actWheel:
-		m.ComboAct.SetItemIndex(3)
+		m.ComboAct.SetItemIndex(actWheelIndex)
+	case actKey:
+		m.ComboAct.SetItemIndex(actKeyIndex)
+		m.ComboKey.SetText(st.Key)
 	default:
-		m.ComboAct.SetItemIndex(0)
+		m.ComboAct.SetItemIndex(actClickIndex)
 	}
 	switch parseButton(st.Button) {
 	case btnMiddle:
@@ -510,14 +560,19 @@ func (m *TForm1) loadStepFromList() {
 func (m *TForm1) readStepFields() seqStep {
 	st := defaultSeqStep()
 	switch m.ComboAct.ItemIndex() {
-	case 1:
+	case actHoldIndex:
 		st.Action = actHold
-	case 2:
+	case actDragIndex:
 		st.Action = actDrag
-	case 3:
+	case actWheelIndex:
 		st.Action = actWheel
+	case actKeyIndex:
+		st.Action = actKey
 	default:
 		st.Action = actClick
+	}
+	if st.Action == actKey {
+		st.Key = strings.TrimSpace(m.ComboKey.Text())
 	}
 	switch m.ComboBtn.ItemIndex() {
 	case 1:
@@ -534,6 +589,11 @@ func (m *TForm1) readStepFields() seqStep {
 	st.Param = parseEditInt(m.EditParam, 0)
 	st.DelayMs = parseEditInt(m.EditGap, 50)
 	st.Repeat = parseEditInt(m.EditRepeat, 1)
+	if st.Action == actKey {
+		// 键盘步骤不带坐标和鼠标按键
+		st.X, st.Y, st.X2, st.Y2 = -1, -1, -1, -1
+		st.Button = "left"
+	}
 	return st.normalized()
 }
 
@@ -541,6 +601,10 @@ func (m *TForm1) addStep() {
 	st := m.readStepFields()
 	if st.Action == actDrag && (!st.hasPos() || !st.hasEnd()) {
 		m.setSeqTip("拖拽步骤需要起点和终点坐标（可点“取起点/取终点”）", true)
+		return
+	}
+	if st.Action == actKey && !keyComboValid(st.Key) {
+		m.setSeqTip("按键写法无法识别，可填 A、F5、Ctrl+C、Num+ 这类名称", true)
 		return
 	}
 	m.seq = append(m.seq, st)
@@ -558,6 +622,10 @@ func (m *TForm1) applyStep() {
 	}
 	if st.Action == actDrag && (!st.hasPos() || !st.hasEnd()) {
 		m.setSeqTip("拖拽步骤需要起点和终点坐标", true)
+		return
+	}
+	if st.Action == actKey && !keyComboValid(st.Key) {
+		m.setSeqTip("按键写法无法识别，可填 A、F5、Ctrl+C、Num+ 这类名称", true)
 		return
 	}
 	m.seq[m.editingStep] = st
@@ -584,7 +652,7 @@ func (m *TForm1) deleteStep() {
 func (m *TForm1) moveStep(delta int) {
 	idx := m.editingStep
 	if idx < 0 || idx >= int32(len(m.seq)) {
-			m.setSeqTip("请先在列表里选一行", true)
+		m.setSeqTip("请先在列表里选一行", true)
 		return
 	}
 	to := idx + int32(delta)
@@ -630,7 +698,7 @@ func (m *TForm1) persistSequence() {
 // onHotkeyPress 启停热键：录制中先停录制，倒计时中则取消，其余交给运行开关
 func (m *TForm1) onHotkeyPress() {
 	if m.recording {
-		m.stopRecord(true)
+		m.stopRecord()
 		return
 	}
 	if m.recTimer.Enabled() {
@@ -643,7 +711,7 @@ func (m *TForm1) onHotkeyPress() {
 // onRecordHotkey 录制热键：随时开始 / 停止录制，不在脚本模式时自动切过去
 func (m *TForm1) onRecordHotkey() {
 	if m.recording {
-		m.stopRecord(true)
+		m.stopRecord()
 		return
 	}
 	if m.recTimer.Enabled() {
@@ -670,7 +738,7 @@ func (m *TForm1) showNotice(text string) {
 // toggleRecord 点「录制」：开始 3 秒倒计时，或再点一次停止
 func (m *TForm1) toggleRecord() {
 	if m.recording {
-		m.stopRecord(true)
+		m.stopRecord()
 		return
 	}
 	if m.recTimer.Enabled() {
@@ -682,7 +750,7 @@ func (m *TForm1) toggleRecord() {
 	m.run.clearResult()
 	m.recLeft = 3
 	m.BtnRecord.SetCaption(fmt.Sprintf("%d 秒后录制", m.recLeft))
-	m.showHint(fmt.Sprintf("3 秒后开始录制：切到要操作的界面，按 %s 停止", m.recordHotkeyName), false)
+	m.showHint(fmt.Sprintf("3 秒后开始录制：切到要操作的界面，鼠标和键盘都会被记录，按 %s 停止", m.recordHotkeyName), false)
 	m.recTimer.SetEnabled(true)
 }
 
@@ -694,46 +762,49 @@ func (m *TForm1) onRecTick() {
 	}
 	m.recTimer.SetEnabled(false)
 	m.rec.reset()
+	// 启停 / 录制热键本身不录进步骤，否则每次停止都会多出一条按键
+	m.rec.setSkipKeys(m.hotkeyVK, m.recordHotkeyVK)
 	installRecorder(&m.rec)
-	if !startMouseHook() {
+	if !startMouseHook() || !startKeyboardHook() {
 		uninstallRecorder()
+		stopMouseHook()
+		stopKeyboardHook()
 		m.BtnRecord.SetCaption("● 录制")
-		m.showHint("无法安装鼠标钩子，录制未开始", true)
+		m.showHint("无法安装鼠标 / 键盘钩子，录制未开始", true)
 		recLog("record start failed: hook not installed")
 		return
 	}
-	recLog("record start: countdown done, hook ready")
+	recLog("record start: countdown done, mouse+keyboard hook ready")
 	m.recording = true
-	m.recCount = 0
 	m.BtnRecord.SetCaption("■ 停止")
-	m.SetCaption("● 录制中 — 鼠标连点器")
+	m.SetCaption("● 录制中 — 鼠标连点器（鼠标+键盘）")
 	m.SetWindowState(types.WsMinimized)
 }
 
 // stopRecord 停止录制并把结果追加到步骤表
-func (m *TForm1) stopRecord(byUser bool) {
+func (m *TForm1) stopRecord() {
 	if !m.recording {
 		return
 	}
 	m.recording = false
 	uninstallRecorder()
 	stopMouseHook()
+	stopKeyboardHook()
 	m.SetWindowState(types.WsNormal)
 	m.SetCaption("鼠标连点器")
 	m.BtnRecord.SetCaption("● 录制")
-	if byUser {
-		hwnd := uintptr(m.Handle())
-		m.rec.dropLastClickInside(func(x, y int32) bool { return windowContains(hwnd, x, y) })
-	}
+	// 点「停止」这一下也算一次点击，落在本窗口内就丢掉
+	hwnd := uintptr(m.Handle())
+	m.rec.dropLastClickInside(func(x, y int32) bool { return windowContains(hwnd, x, y) })
 	steps := m.rec.steps()
-	recLog("record stop: byUser=%v steps=%d", byUser, len(steps))
+	recLog("record stop: steps=%d", len(steps))
 	if len(steps) == 0 {
-		m.showHint("没有录到鼠标操作", true)
+		m.showHint("没有录到鼠标或键盘操作", true)
 		return
 	}
 	room := maxSeqSteps - len(m.seq)
 	if room <= 0 {
-		m.showHint("步骤已满（最多 300 步），本次录制未插入", true)
+		m.showHint(fmt.Sprintf("步骤已满（最多 %d 步），本次录制未插入", maxSeqSteps), true)
 		return
 	}
 	if len(steps) > room {

@@ -26,9 +26,8 @@ func recLog(format string, args ...any) {
 	fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05.000"), fmt.Sprintf(format, args...))
 }
 
-// 低级鼠标钩子：录制时抓点击 / 拖拽 / 滚轮，不注入任何输入
+// 低级鼠标 / 键盘钩子：录制时抓点击、拖拽、滚轮和按键，不注入任何输入
 const (
-	whMouseLL    = 14
 	wmLButtonDn  = 0x0201
 	wmLButtonUp  = 0x0202
 	wmRButtonDn  = 0x0204
@@ -42,6 +41,16 @@ type hookPoint struct {
 	x, y int32
 }
 
+// isMouseRecordMessage 只放行录制需要的鼠标消息；移动等高频事件直接跳过，
+// 避免每次移动都拷贝结构体、进一次锁。
+func isMouseRecordMessage(msg uint32) bool {
+	switch msg {
+	case wmLButtonDn, wmLButtonUp, wmRButtonDn, wmRButtonUp, wmMButtonDn, wmMButtonUp, wmMouseWheel:
+		return true
+	}
+	return false
+}
+
 // msllHook 对应 Win32 MSLLHOOKSTRUCT（分两次定义避免 32/64 位对齐问题）
 type msllHook struct {
 	pt        hookPoint
@@ -52,27 +61,36 @@ type msllHook struct {
 }
 
 var (
-	procSetWindowsHookExW   = user32DLL.NewProc("SetWindowsHookExW")
-	procUnhookWindowsHookEx = user32DLL.NewProc("UnhookWindowsHookEx")
-	procCallNextHookEx      = user32DLL.NewProc("CallNextHookEx")
-	procGetModuleHandleW    = syscall.NewLazyDLL("kernel32.dll").NewProc("GetModuleHandleW")
-	procGetCurrentThreadId  = syscall.NewLazyDLL("kernel32.dll").NewProc("GetCurrentThreadId")
-	procRtlMoveMemory       = syscall.NewLazyDLL("kernel32.dll").NewProc("RtlMoveMemory")
-	procGetWindowRect       = user32DLL.NewProc("GetWindowRect")
-
 	recActiveMu sync.Mutex
 	recActive   *recorder
 
-	hookMu     sync.Mutex
-	hookHandle uintptr
+	hookMu             sync.Mutex
+	mouseHookHandle    uintptr
+	keyboardHookHandle uintptr
 
 	mouseHookCallback = syscall.NewCallback(func(nCode, wParam, lParam uintptr) uintptr {
-		if int32(nCode) >= 0 {
+		if int32(nCode) >= 0 && isMouseRecordMessage(uint32(wParam)) {
 			if r := currentRecorder(); r != nil && lParam != 0 {
 				// 用 RtlMoveMemory 把系统结构体拷进 Go 变量，避免 uintptr 直接转指针
 				var ev msllHook
-				procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&ev)), lParam, unsafe.Sizeof(ev))
-				r.handleHookMessage(uint32(wParam), &ev)
+				copyHookStruct(uintptr(unsafe.Pointer(&ev)), lParam, unsafe.Sizeof(ev))
+				if ev.flags&llmhfInjected == 0 {
+					r.handleHookMessage(uint32(wParam), &ev)
+				}
+			}
+		}
+		res, _, _ := procCallNextHookEx.Call(0, nCode, wParam, lParam)
+		return res
+	})
+
+	keyboardHookCallback = syscall.NewCallback(func(nCode, wParam, lParam uintptr) uintptr {
+		if int32(nCode) >= 0 {
+			if r := currentRecorder(); r != nil && lParam != 0 {
+				var ev kbdllHook
+				copyHookStruct(uintptr(unsafe.Pointer(&ev)), lParam, unsafe.Sizeof(ev))
+				if ev.flags&llkhfInjected == 0 {
+					r.handleKeyboardMessage(uint32(wParam), &ev)
+				}
 			}
 		}
 		res, _, _ := procCallNextHookEx.Call(0, nCode, wParam, lParam)
@@ -110,12 +128,11 @@ func windowContains(hwnd uintptr, x, y int32) bool {
 	return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
-// handleHookMessage 把 Windows 消息翻译成录制事件
+// handleHookMessage 把 Windows 鼠标消息翻译成录制事件
 func (r *recorder) handleHookMessage(msg uint32, ev *msllHook) {
 	if ev == nil {
 		return
 	}
-	recLog("hook msg=0x%04x pt=(%d,%d)", msg, ev.pt.x, ev.pt.y)
 	switch msg {
 	case wmLButtonDn:
 		r.onEvent(recEvDown, btnLeft, ev.pt.x, ev.pt.y, 0, ev.time)
@@ -143,33 +160,70 @@ func (r *recorder) handleHookMessage(msg uint32, ev *msllHook) {
 	}
 }
 
+// handleKeyboardMessage 把低级键盘消息翻译成录制事件；按键的按下 / 抬起在 recorder 里配对
+func (r *recorder) handleKeyboardMessage(msg uint32, ev *kbdllHook) {
+	if ev == nil {
+		return
+	}
+	switch msg {
+	case wmKeyDown, wmSysKeyDown:
+		r.onKeyDown(ev.vkCode, ev.time)
+	case wmKeyUp, wmSysKeyUp:
+		r.onKeyUp(ev.vkCode, ev.time)
+	}
+}
+
 // startMouseHook 在调用线程（界面线程）上装钩子：LCL 的主消息循环负责把
-// 系统发来的钩子通知取出来，低级鼠标钩子就是这样触发的，不需要自己泵消息。
+// 系统发来的钩子通知取出来，低级钩子就是这样触发的，不需要自己泵消息。
 func startMouseHook() bool {
 	hookMu.Lock()
 	defer hookMu.Unlock()
-	if hookHandle != 0 {
+	if mouseHookHandle != 0 {
 		return true
 	}
-	tid, _, _ := procGetCurrentThreadId.Call()
-	mod, _, _ := procGetModuleHandleW.Call(0)
-	h, _, callErr := procSetWindowsHookExW.Call(uintptr(whMouseLL), mouseHookCallback, mod, 0)
-	recLog("hook install tid=%d mod=%d h=%d err=%v", tid, mod, h, callErr)
+	h := installLowLevelHook(whMouseLL, mouseHookCallback)
+	recLog("mouse hook install h=%d", h)
 	if h == 0 {
 		return false
 	}
-	hookHandle = h
+	mouseHookHandle = h
 	return true
 }
 
 func stopMouseHook() {
 	hookMu.Lock()
-	h := hookHandle
-	hookHandle = 0
+	h := mouseHookHandle
+	mouseHookHandle = 0
 	hookMu.Unlock()
-	if h == 0 {
-		return
+	removeLowLevelHook(h)
+	if h != 0 {
+		recLog("mouse hook removed h=%d", h)
 	}
-	procUnhookWindowsHookEx.Call(h)
-	recLog("hook removed h=%d", h)
+}
+
+// startKeyboardHook 与鼠标钩子同线程安装，用来录制键盘按键
+func startKeyboardHook() bool {
+	hookMu.Lock()
+	defer hookMu.Unlock()
+	if keyboardHookHandle != 0 {
+		return true
+	}
+	h := installLowLevelHook(whKeyboardLL, keyboardHookCallback)
+	recLog("keyboard hook install h=%d", h)
+	if h == 0 {
+		return false
+	}
+	keyboardHookHandle = h
+	return true
+}
+
+func stopKeyboardHook() {
+	hookMu.Lock()
+	h := keyboardHookHandle
+	keyboardHookHandle = 0
+	hookMu.Unlock()
+	removeLowLevelHook(h)
+	if h != 0 {
+		recLog("keyboard hook removed h=%d", h)
+	}
 }

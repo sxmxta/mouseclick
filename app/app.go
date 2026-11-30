@@ -19,7 +19,7 @@ var (
 
 // Forms form maintenance list
 var Forms = []lcl.IEngForm{
-	&Form1, 
+	&Form1,
 }
 
 func init() {

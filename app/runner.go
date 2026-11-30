@@ -210,7 +210,7 @@ func (r *runner) execStep(stop <-chan struct{}, st seqStep) bool {
 			hold = 5
 		}
 		mouseDown(btn)
-		if code := sleepGuard(stop, time.Duration(hold)*time.Millisecond); code != 0 {
+		if code := sleepGuard(stop, time.Duration(hold)*time.Millisecond); code != guardOK {
 			mouseUp(btn)
 			r.setStopReason(code)
 			return false
@@ -227,13 +227,16 @@ func (r *runner) execStep(stop <-chan struct{}, st seqStep) bool {
 			hold = 30
 		}
 		mouseDown(btn)
-		if code := sleepGuard(stop, time.Duration(hold)*time.Millisecond); code != 0 {
+		if code := sleepGuard(stop, time.Duration(hold)*time.Millisecond); code != guardOK {
 			mouseUp(btn)
 			r.setStopReason(code)
 			return false
 		}
 		mouseUp(btn)
 		r.clickCnt.Add(1)
+
+	case actKey:
+		return r.execKeyStep(stop, st)
 
 	case actDrag:
 		// 需要起点和终点，缺一个就跳过
@@ -250,7 +253,7 @@ func (r *runner) execStep(stop <-chan struct{}, st seqStep) bool {
 			x := st.X + (st.X2-st.X)*int32(i)/int32(steps)
 			y := st.Y + (st.Y2-st.Y)*int32(i)/int32(steps)
 			setCursorPos(x, y)
-			if code := sleepGuard(stop, 25*time.Millisecond); code != 0 {
+			if code := sleepGuard(stop, 25*time.Millisecond); code != guardOK {
 				mouseUp(btn)
 				r.setStopReason(code)
 				return false
@@ -266,6 +269,48 @@ func (r *runner) execStep(stop <-chan struct{}, st seqStep) bool {
 		mouseWheel(int32(st.Param) * 120)
 	}
 	return true
+}
+
+// execKeyStep 执行按键步骤：修饰键先按下，等一帧再按主键，避免游戏漏掉组合键
+func (r *runner) execKeyStep(stop <-chan struct{}, st seqStep) bool {
+	mods, vk, ok := parseKeyCombo(st.Key)
+	if !ok || vk == 0 {
+		recLog("step %d: unknown key %q, skipped", r.stepNo.Load(), st.Key)
+		return true
+	}
+	for _, mod := range mods {
+		keyDown(mod)
+	}
+	if len(mods) > 0 {
+		if code := sleepGuard(stop, 15*time.Millisecond); code != guardOK {
+			releaseKeyCombo(mods, 0)
+			r.setStopReason(code)
+			return false
+		}
+	}
+	keyDown(vk)
+	hold := st.Param
+	if hold <= 0 {
+		hold = 30
+	}
+	if code := sleepGuard(stop, time.Duration(hold)*time.Millisecond); code != guardOK {
+		releaseKeyCombo(mods, vk)
+		r.setStopReason(code)
+		return false
+	}
+	releaseKeyCombo(mods, vk)
+	r.clickCnt.Add(1)
+	return true
+}
+
+// releaseKeyCombo 先抬主键，再按相反顺序抬修饰键，避免中断时把键卡在按下状态
+func releaseKeyCombo(mods []uint32, vk uint32) {
+	if vk != 0 {
+		keyUp(vk)
+	}
+	for i := len(mods) - 1; i >= 0; i-- {
+		keyUp(mods[i])
+	}
 }
 
 func stopCode(stop <-chan struct{}) int {

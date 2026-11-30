@@ -20,6 +20,9 @@ const (
 	mouseEventMiddleUp   = 0x0040
 	mouseEventWheel      = 0x0800
 	inputMouse           = 0
+	inputKeyboard        = 1
+	keyEventExtended     = 0x0001
+	keyEventKeyUp        = 0x0002
 	vkEscape             = 0x1B
 )
 
@@ -40,6 +43,29 @@ type input struct {
 	typ uint32
 	mi  mouseInput
 }
+
+// keybdInput 对应 Win32 KEYBDINPUT（amd64 24 字节 / 386 16 字节）
+type keybdInput struct {
+	wVk       uint16
+	wScan     uint16
+	dwFlags   uint32
+	time      uint32
+	extraInfo uintptr
+}
+
+// inputKey 对应 type=INPUT_KEYBOARD 的 Win32 INPUT。
+// 用 mouseInput 的大小补齐联合体，保证 cbSize 与鼠标事件完全一致（amd64 40 / 386 28）。
+type inputKey struct {
+	typ uint32
+	ki  keybdInput
+	_   [unsafe.Sizeof(mouseInput{}) - unsafe.Sizeof(keybdInput{})]byte
+}
+
+// 编译期校验：键盘 INPUT 必须与鼠标 INPUT 等长，否则 SendInput 会整批失败
+var (
+	_ [unsafe.Sizeof(inputKey{}) - unsafe.Sizeof(input{})]byte
+	_ [unsafe.Sizeof(input{}) - unsafe.Sizeof(inputKey{})]byte
+)
 
 var (
 	user32DLL     = syscall.NewLazyDLL("user32.dll")
@@ -101,8 +127,35 @@ func mouseWheel(delta int32) {
 	sendMouseData(mouseEventWheel, uint32(delta))
 }
 
-// escapePressed 查询 Esc 是否按下。轮询而非注册热键，不抢占 Esc
+// sendKeyEvent 注入一次键盘按下 / 抬起。同时填 VK 和扫描码，兼容只认扫描码的游戏。
+func sendKeyEvent(vk uint32, up bool) {
+	if vk == 0 {
+		return
+	}
+	var in inputKey
+	in.typ = inputKeyboard
+	in.ki.wVk = uint16(vk)
+	if sc, _, _ := procMapVirtualKeyW.Call(uintptr(vk), 0); sc != 0 {
+		in.ki.wScan = uint16(sc)
+	}
+	var flags uint32
+	if up {
+		flags |= keyEventKeyUp
+	}
+	if isExtendedVK(vk) {
+		flags |= keyEventExtended
+	}
+	in.ki.dwFlags = flags
+	// 失败（例如被 UIPI 拦截）时静默忽略
+	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+}
+
+// escapePressed 查询 Esc 是否按下。热键钩子可用时只看物理 Esc，
+// 避免脚本回放里注入的 Esc 把脚本自己急停；否则退回 GetAsyncKeyState 轮询。
 func escapePressed() bool {
+	if down, ok := hookEscPressed(); ok {
+		return down
+	}
 	r, _, _ := procKeyState.Call(uintptr(vkEscape))
 	return uint16(r)&0x8000 != 0
 }

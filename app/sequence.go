@@ -9,6 +9,7 @@ import (
 const (
 	actClick = "click"
 	actHold  = "hold"
+	actKey   = "key"
 	actDrag  = "drag"
 	actWheel = "wheel"
 )
@@ -26,18 +27,19 @@ const (
 	maxStepHold   = 10000
 	maxDragSteps  = 60
 	maxWheelNotch = 30
-	maxSeqSteps   = 300
+	maxSeqSteps   = 1000
 )
 
 // seqStep 序列中的一个动作。坐标使用屏幕坐标，-1 表示"不移动，用当前位置"。
 type seqStep struct {
-	Action  string `json:"action"` // click / hold / drag / wheel
+	Action  string `json:"action"` // click / hold / key / drag / wheel
 	Button  string `json:"button"` // left / middle / right
+	Key     string `json:"key"`    // 键盘步骤的按键，如 Ctrl+C、F5、A
 	X       int32  `json:"x"`
 	Y       int32  `json:"y"`
 	X2      int32  `json:"x2"` // 拖拽终点
 	Y2      int32  `json:"y2"`
-	Param   int    `json:"param"`   // 长按=毫秒，拖拽=步数，滚轮=档数（正上负下）
+	Param   int    `json:"param"`   // 长按/按键=毫秒，拖拽=步数，滚轮=档数（正上负下）
 	DelayMs int    `json:"delayMs"` // 本步执行完后的等待
 	Repeat  int    `json:"repeat"`  // 本步重复次数
 }
@@ -93,7 +95,7 @@ func (c seqConfig) normalized() seqConfig {
 
 func (s seqStep) normalized() seqStep {
 	switch s.Action {
-	case actClick, actHold, actDrag, actWheel:
+	case actClick, actHold, actKey, actDrag, actWheel:
 	default:
 		s.Action = actClick
 	}
@@ -120,6 +122,20 @@ func (s seqStep) normalized() seqStep {
 		if s.Param > maxStepHold {
 			s.Param = maxStepHold
 		}
+	case actKey:
+		s.Key = normalizeKeyCombo(s.Key)
+		if s.Key == "" {
+			s.Key = "A"
+		}
+		if s.Param < 0 {
+			s.Param = 0
+		}
+		if s.Param > maxStepHold {
+			s.Param = maxStepHold
+		}
+		// 键盘步骤不涉及坐标和鼠标按键，避免旧配置里残留的值干扰列表显示
+		s.X, s.Y, s.X2, s.Y2 = -1, -1, -1, -1
+		s.Button = buttonName(btnLeft)
 	case actDrag:
 		if s.Param < 2 {
 			s.Param = 12
@@ -178,6 +194,8 @@ func stepActionLabel(action string) string {
 	switch action {
 	case actHold:
 		return "长按"
+	case actKey:
+		return "按键"
 	case actDrag:
 		return "拖拽"
 	case actWheel:
@@ -201,6 +219,11 @@ func (s seqStep) listText(idx int) string {
 	switch s.Action {
 	case actHold:
 		fmt.Fprintf(&b, "长按(%s) %s %dms", stepButtonLabel(s.Button), s.posText(), s.Param)
+	case actKey:
+		fmt.Fprintf(&b, "按键 %s", s.Key)
+		if s.Param > 0 {
+			fmt.Fprintf(&b, " · 按住%dms", s.Param)
+		}
 	case actDrag:
 		end := "未设终点"
 		if s.hasEnd() {
@@ -241,4 +264,24 @@ func defaultSeqConfig() seqConfig {
 		LoopMode:  loopOnce,
 		LoopCount: 1,
 	}
+}
+
+// keyPresetNames 「按键」下拉框的候选：常用组合键和单键，也允许手工输入其它名称
+func keyPresetNames() []string {
+	out := []string{
+		"Ctrl+C", "Ctrl+V", "Ctrl+A", "Ctrl+X", "Ctrl+Z", "Ctrl+S", "Ctrl+Enter",
+		"Shift+Tab", "Alt+Tab", "Alt+F4", "Esc", "Enter", "Space", "Tab", "Backspace",
+		"Delete", "Insert", "Home", "End", "PageUp", "PageDown",
+		"Up", "Down", "Left", "Right",
+	}
+	for i := 1; i <= 12; i++ {
+		out = append(out, fmt.Sprintf("F%d", i))
+	}
+	for c := 'A'; c <= 'Z'; c++ {
+		out = append(out, string(c))
+	}
+	for c := '0'; c <= '9'; c++ {
+		out = append(out, string(c))
+	}
+	return out
 }
