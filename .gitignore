@@ -12,3 +12,4 @@ build/
 *.log
 Thumbs.db
 .DS_Store
+/docs/不提交-助手设计文案.md
