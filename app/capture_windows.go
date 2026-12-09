@@ -97,6 +97,15 @@ func screenWorkHeight() int32 {
 	return 900
 }
 
+// screenWorkArea 主屏工作区（去掉任务栏），用于把辅助小窗放在可见范围
+func screenWorkArea() (left, top, right, bottom int32) {
+	var r winRect
+	if ok, _, _ := procSystemParams.Call(0x0030 /*SPI_GETWORKAREA*/, 0, uintptr(unsafe.Pointer(&r)), 0); ok != 0 && r.right > r.left && r.bottom > r.top {
+		return r.left, r.top, r.right, r.bottom
+	}
+	return 0, 0, 1280, 800
+}
+
 func winClientRect(hwnd uintptr) (winRect, bool) {
 	var r winRect
 	ok, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))

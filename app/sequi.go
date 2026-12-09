@@ -120,15 +120,18 @@ func (m *TForm1) initSequenceUI() {
 	m.LabelActHead = m.seqHead(sb, "② 动作设置", 192)
 	m.LabelRunHead = m.seqHead(sb, "③ 运行设置", 374)
 	m.LabelRunHead.SetWidth(140)
-	m.BtnImportCfg = m.seqButton(sb, "导入", 168, 378, 56, 24, func(lcl.IObject) { m.importScriptConfig() })
+	m.BtnImportCfg = m.seqButton(sb, "导入", 168, 378, 44, 24, func(lcl.IObject) { m.importScriptConfig() })
 	m.BtnImportCfg.SetHint("从 JSON 文件导入完整脚本配置（步骤 + 运行设置 + 识图/校准）")
 	m.BtnImportCfg.SetShowHint(true)
-	m.BtnExportCfg = m.seqButton(sb, "导出", 230, 378, 56, 24, func(lcl.IObject) { m.exportScriptConfig() })
+	m.BtnExportCfg = m.seqButton(sb, "导出", 218, 378, 44, 24, func(lcl.IObject) { m.exportScriptConfig() })
 	m.BtnExportCfg.SetHint("把完整脚本配置导出成 JSON 文件")
 	m.BtnExportCfg.SetShowHint(true)
-	m.BtnShowLog = m.seqButton(sb, "执行日志", 292, 378, 92, 24, func(lcl.IObject) { m.toggleLogPanel() })
+	m.BtnShowLog = m.seqButton(sb, "执行日志", 268, 378, 64, 24, func(lcl.IObject) { m.toggleLogPanel() })
 	m.BtnShowLog.SetHint("打开 / 关闭主窗右侧的执行日志面板")
 	m.BtnShowLog.SetShowHint(true)
+	m.BtnHelp = m.seqButton(sb, "说明", 336, 378, 48, 24, func(lcl.IObject) { m.toggleHelpWindow() })
+	m.BtnHelp.SetHint("查看脚本使用说明（大白话版）：开着小窗也能继续操作")
+	m.BtnHelp.SetShowHint(true)
 	m.initLogPanel()
 
 	lb := lcl.NewListBox(m)
@@ -524,11 +527,12 @@ func (m *TForm1) layoutSeqFields() {
 	m.LabelRepeat.SetTop(346 + shift)
 	m.EditRepeat.SetTop(338 + shift)
 
-	// 导入 / 导出 / 执行日志工具行
+	// 导入 / 导出 / 执行日志 / 说明 工具行
 	toolTop := 378 + shift + vshift
 	m.BtnImportCfg.SetTop(toolTop)
 	m.BtnExportCfg.SetTop(toolTop)
 	m.BtnShowLog.SetTop(toolTop)
+	m.BtnHelp.SetTop(toolTop)
 
 	m.LabelRunHead.SetTop(410 + shift + vshift)
 	m.LabelLoop.SetTop(442 + shift + vshift)
@@ -554,9 +558,10 @@ func (m *TForm1) layoutSeqFields() {
 	m.LabelRecKey.SetTop(570 + shift + vshift)
 	m.ComboRecKey.SetTop(562 + shift + vshift)
 	m.CheckRecordHide.SetTop(564 + shift + vshift)
-	// 走到坐标时这一行换成「当前坐标 + 保存字形」，跟着录制热键行一起移动
+	// 走到坐标时这一行换成「当前坐标 + 保存字形 + 导入模板」，跟着录制热键行一起移动
 	m.EditVisionText.SetTop(562 + shift + vshift)
 	m.BtnGlyphSave.SetTop(562 + shift + vshift)
+	m.BtnGlyphImport.SetTop(562 + shift + vshift)
 
 	m.LabelSeqTip.SetTop(606 + shift + vshift)
 

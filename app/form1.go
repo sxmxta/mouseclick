@@ -172,6 +172,7 @@ type TForm1 struct {
 	BtnVisionPick   lcl.IButton
 	BtnMoveCalib    lcl.IButton
 	BtnGlyphSave    lcl.IButton
+	BtnGlyphImport  lcl.IButton
 	EditVisionText  lcl.IEdit
 	bindTimer       lcl.ITimer
 	regionTimer     lcl.ITimer
@@ -208,6 +209,11 @@ type TForm1 struct {
 	BtnLogClear   lcl.IButton
 	BtnLogRefresh lcl.IButton
 	BtnLogOpen    lcl.IButton
+
+	// 使用说明（非模态小窗，开着不影响操作）
+	BtnHelp  lcl.IButton
+	HelpForm lcl.IForm
+	HelpMemo lcl.IMemo
 
 	// 每步的画面生效校验
 	CheckVerify      lcl.ICheckBox

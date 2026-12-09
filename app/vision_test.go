@@ -3,9 +3,12 @@ package app
 import (
 	"encoding/json"
 	"image"
+	"image/color"
+	"image/draw"
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -198,6 +201,185 @@ func TestDragPathNormalize(t *testing.T) {
 	click := seqStep{Action: actClick, Path: []seqPoint{{X: 1, Y: 1}, {X: 2, Y: 2}}}
 	if click.normalized().Path != nil {
 		t.Fatal("非拖拽动作不应保留轨迹")
+	}
+}
+
+// composeGlyphStrip 把模板原图按文件名顺序拼成一条“模拟坐标区”灰度图
+func composeGlyphStrip(t *testing.T, dir string, names []string) *image.Gray {
+	t.Helper()
+	var crops []image.Image
+	bg := color.RGBA{A: 255}
+	stripW := 3
+	for _, name := range names {
+		f, err := os.Open(filepath.Join(dir, name+".png"))
+		if err != nil {
+			t.Fatalf("open %s: %v", name, err)
+		}
+		m, _, err := image.Decode(f)
+		f.Close()
+		if err != nil {
+			t.Fatalf("decode %s: %v", name, err)
+		}
+		if len(crops) == 0 {
+			r, g, b, a := m.At(m.Bounds().Min.X, m.Bounds().Min.Y).RGBA()
+			bg = color.RGBA{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8), uint8(a >> 8)}
+		}
+		crops = append(crops, m)
+		stripW += m.Bounds().Dx() + 3
+	}
+	maxH := 0
+	for _, m := range crops {
+		if m.Bounds().Dy() > maxH {
+			maxH = m.Bounds().Dy()
+		}
+	}
+	strip := image.NewRGBA(image.Rect(0, 0, stripW, maxH+2))
+	draw.Draw(strip, strip.Bounds(), &image.Uniform{C: bg}, image.Point{}, draw.Src)
+	x := 3
+	for _, m := range crops {
+		r := image.Rect(x, 1, x+m.Bounds().Dx(), 1+m.Bounds().Dy())
+		draw.Draw(strip, r, m, m.Bounds().Min, draw.Src)
+		x += m.Bounds().Dx() + 3
+	}
+	gray := image.NewGray(strip.Bounds())
+	draw.Draw(gray, gray.Bounds(), strip, image.Point{}, draw.Src)
+	return gray
+}
+
+// TestImportGlyphTemplatesRealAssets 用 resources/number 的真实素材验证“导入模板”：
+// 模板预处理必须和屏幕切字同源——把原图拼成模拟坐标区，走屏幕同款链路
+// 必须原样认出数字和冒号
+func TestImportGlyphTemplatesRealAssets(t *testing.T) {
+	dir := filepath.Join("..", "resources", "number")
+	if _, err := os.Stat(dir); err != nil {
+		t.Skipf("素材目录不存在: %v", err)
+	}
+	tpls, err := loadGlyphTemplates(dir)
+	if err != nil {
+		t.Fatalf("loadGlyphTemplates: %v", err)
+	}
+	for d := '0'; d <= '9'; d++ {
+		tpl, ok := tpls[string(d)]
+		if !ok || tpl.W < 1 || tpl.H < 2 || int32(len(tpl.Bits)) != tpl.W*tpl.H {
+			t.Fatalf("模板 %c 无效: %+v", d, tpl)
+		}
+	}
+	if _, ok := tpls[":"]; !ok {
+		t.Fatalf("缺冒号模板（mh.png），已载入 %d 个", len(tpls))
+	}
+
+	gray := composeGlyphStrip(t, dir, []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"})
+	fg, w, h := binarizeRegion(gray)
+	segs := splitGlyphs(fg, w, h)
+	text, unknown, worst := recognizeText(segs, tpls)
+	if unknown != 0 || text != "0123456789" {
+		t.Fatalf("digit strip: recognize = %q unknown=%d", text, unknown)
+	}
+	if worst < 0.9 {
+		t.Fatalf("worst score = %.3f, want >= 0.9", worst)
+	}
+
+	// 带冒号的坐标串必须整段认出，并能解析出 X/Y
+	gray = composeGlyphStrip(t, dir, []string{"0", "1", "2", "mh", "3", "4", "5"})
+	fg, w, h = binarizeRegion(gray)
+	segs = splitGlyphs(fg, w, h)
+	text, unknown, _ = recognizeText(segs, tpls)
+	if unknown != 0 || text != "012:345" {
+		t.Fatalf("coord strip: recognize = %q unknown=%d, want 012:345", text, unknown)
+	}
+	x, y, ok := parseCoordText(text)
+	if !ok || x != 12 || y != 345 {
+		t.Fatalf("parse = (%d,%d,%v), want (12,345,true)", x, y, ok)
+	}
+}
+
+// TestLoadGlyphTemplatesMissing 缺数字文件时给出明确错误
+func TestLoadGlyphTemplatesMissing(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join("..", "resources", "number", "0.png")
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Skipf("素材不存在: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "0.png"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = loadGlyphTemplates(dir)
+	if err == nil || !strings.Contains(err.Error(), "缺少数字图片") {
+		t.Fatalf("err = %v, want 缺少数字图片", err)
+	}
+}
+
+// TestRecognizeTestdataCoords 用 testdata 里的游戏实拍坐标截图验证整条识别链：
+// 二值化 → 切字形 → 模板匹配 → 解析 X/Y，期望值与文件名（如 19-41）一致
+func TestRecognizeTestdataCoords(t *testing.T) {
+	dir := filepath.Join("..", "resources", "number")
+	tpls, err := loadGlyphTemplates(dir)
+	if err != nil {
+		t.Skipf("模板素材不可用: %v", err)
+	}
+	td := filepath.Join(dir, "testdata")
+	entries, err := os.ReadDir(td)
+	if err != nil {
+		t.Skipf("testdata 不存在: %v", err)
+	}
+	checked := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".png") {
+			continue
+		}
+		stem := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+		parts := strings.Split(stem, "-")
+		if len(parts) != 2 {
+			continue // 文件名不是 X-Y 约定就不当坐标用例
+		}
+		f, err := os.Open(filepath.Join(td, e.Name()))
+		if err != nil {
+			t.Fatalf("open %s: %v", e.Name(), err)
+		}
+		src, _, err := image.Decode(f)
+		f.Close()
+		if err != nil {
+			t.Fatalf("decode %s: %v", e.Name(), err)
+		}
+		gray := image.NewGray(src.Bounds())
+		draw.Draw(gray, gray.Bounds(), src, src.Bounds().Min, draw.Src)
+		fg, w, h := binarizeRegion(gray)
+		segs := splitGlyphs(fg, w, h)
+		text, unknown, _ := recognizeText(segs, tpls)
+		x, y, ok := parseCoordText(text)
+		t.Logf("%s: segs=%d text=%q unknown=%d parse=(%d,%d,%v)", e.Name(), len(segs), text, unknown, x, y, ok)
+		if unknown > 0 || !ok {
+			for gy := 0; gy < int(h); gy++ {
+				row := ""
+				for gx := 0; gx < int(w); gx++ {
+					if fg[gy*int(w)+gx] != 0 {
+						row += "#"
+					} else {
+						row += "."
+					}
+				}
+				t.Logf("  bin %2d %s", gy, row)
+			}
+		}
+		for i, seg := range segs {
+			bestCh, bestScore := byte('?'), 0.0
+			for ch, tpl := range tpls {
+				if s := scoreGlyph(seg, tpl); s > bestScore {
+					bestCh, bestScore = ch[0], s
+				}
+			}
+			t.Logf("  seg#%d %dx%d best=%c score=%.2f", i, seg.W, seg.H, bestCh, bestScore)
+		}
+		wantX, _ := strconv.Atoi(parts[0])
+		wantY, _ := strconv.Atoi(parts[1])
+		if !ok || int(x) != wantX || int(y) != wantY {
+			t.Errorf("%s: parse=(%d,%d,%v), want (%d,%d)", e.Name(), x, y, ok, wantX, wantY)
+		}
+		checked++
+	}
+	if checked == 0 {
+		t.Skip("testdata 里没有 X-Y 命名的用例")
 	}
 }
 

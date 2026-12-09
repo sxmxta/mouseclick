@@ -78,6 +78,9 @@ func (m *TForm1) showMainWindow() {
 
 // hideMainWindow 隐藏主窗口，但不停止连点引擎；全局热键仍可用。
 func (m *TForm1) hideMainWindow() {
+	if m.HelpForm != nil {
+		m.HelpForm.Hide()
+	}
 	m.Hide()
 	m.updateTrayMenu()
 }

@@ -223,9 +223,52 @@ func binarizeRegion(img *image.Gray) (fg []byte, w, h int32) {
 	return fg, w, h
 }
 
+// dropWideLines 清掉贯穿大部分宽度、且上下都没有相邻笔画的独立横线：
+// 截图区混进面板边框/下划线时，这些线会让每列都有墨迹，所有字形被连成一块
+func dropWideLines(fg []byte, w, h int32) {
+	wide := func(y int32) bool {
+		cnt := int32(0)
+		for x := int32(0); x < w; x++ {
+			if fg[y*w+x] != 0 {
+				cnt++
+			}
+		}
+		return cnt*5 >= w*4 && cnt > 0
+	}
+	rowEmpty := func(y int32) bool {
+		for x := int32(0); x < w; x++ {
+			if fg[y*w+x] != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	for y := int32(0); y < h; {
+		if !wide(y) {
+			y++
+			continue
+		}
+		y1 := y
+		for y < h && wide(y) {
+			y++
+		}
+		y2 := y - 1
+		aboveEmpty := y1 == 0 || rowEmpty(y1-1)
+		belowEmpty := y2 == h-1 || rowEmpty(y2+1)
+		if aboveEmpty && belowEmpty {
+			for yy := y1; yy <= y2; yy++ {
+				for x := int32(0); x < w; x++ {
+					fg[yy*w+x] = 0
+				}
+			}
+		}
+	}
+}
+
 // splitGlyphs 按列切分字形：整列为空的地方断开；
 // 冒号这类上下两点占用同一批列，会被归为一个字形。
 func splitGlyphs(fg []byte, w, h int32) []glyphSeg {
+	dropWideLines(fg, w, h)
 	colInk := make([]int32, w)
 	for x := int32(0); x < w; x++ {
 		for y := int32(0); y < h; y++ {

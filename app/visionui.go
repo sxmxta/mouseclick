@@ -15,8 +15,11 @@ func (m *TForm1) initVisionUI(parent lcl.IWinControl) {
 	m.BtnVisionPick = m.seqButton(parent, "框选并学习", 158, 304, 110, 28, func(lcl.IObject) { m.startRegionPickFlow() })
 	m.BtnMoveCalib = m.seqButton(parent, "校准移动", 274, 304, 110, 28, func(lcl.IObject) { m.startMoveCalibration() })
 	m.EditVisionText = m.seqEdit(parent, "", 92, 530, 120)
-	m.BtnGlyphSave = m.seqButton(parent, "保存字形", 216, 530, 116, 28, func(lcl.IObject) { m.saveGlyphTemplates() })
-	for _, c := range []lcl.IWinControl{m.BtnVisionPick, m.BtnMoveCalib, m.EditVisionText, m.BtnGlyphSave} {
+	m.BtnGlyphSave = m.seqButton(parent, "保存字形", 216, 530, 96, 28, func(lcl.IObject) { m.saveGlyphTemplates() })
+	m.BtnGlyphImport = m.seqButton(parent, "导入模板", 316, 530, 68, 28, func(lcl.IObject) { m.importGlyphTemplates() })
+	m.BtnGlyphImport.SetHint("从 0.png–9.png 导入数字模板（分隔符可选 mh.png=冒号），导入后不再逐个学字")
+	m.BtnGlyphImport.SetShowHint(true)
+	for _, c := range []lcl.IWinControl{m.BtnVisionPick, m.BtnMoveCalib, m.EditVisionText, m.BtnGlyphSave, m.BtnGlyphImport} {
 		c.SetVisible(false)
 	}
 
@@ -66,6 +69,7 @@ func (m *TForm1) updateVisionUI(isMove bool) {
 	m.BtnMoveCalib.SetVisible(isMove)
 	m.EditVisionText.SetVisible(isMove)
 	m.BtnGlyphSave.SetVisible(isMove)
+	m.BtnGlyphImport.SetVisible(isMove)
 	m.ComboRecKey.SetVisible(!isMove)
 	if m.CheckRecordHide != nil {
 		m.CheckRecordHide.SetVisible(!isMove)
