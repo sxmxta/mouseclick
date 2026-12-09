@@ -35,7 +35,7 @@ func slogf(format string, args ...any) {
 	scriptLog.mu.Lock()
 	defer scriptLog.mu.Unlock()
 	now := time.Now()
-	line := now.Format("2006-01-02 15:04:05.000 ") + fmt.Sprintf(format, args...)
+	line := now.Format("15:04:05") + " " + fmt.Sprintf(format, args...)
 	scriptLog.buf = append(scriptLog.buf, line)
 	if len(scriptLog.buf) > runLogMaxLines {
 		scriptLog.buf = append([]string{}, scriptLog.buf[len(scriptLog.buf)-runLogMaxLines:]...)

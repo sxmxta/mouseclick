@@ -220,6 +220,10 @@ func TestRunLogSnapshotAndClear(t *testing.T) {
 	if len(snap) != 2 || !strings.Contains(snap[0], "first 1") {
 		t.Fatalf("snapshot = %v", snap)
 	}
+	// 时间戳只保留时分秒：HH:MM:SS 前缀
+	if len(snap[0]) < 8 || snap[0][2] != ':' || snap[0][5] != ':' {
+		t.Fatalf("日志时间格式不对: %q", snap[0])
+	}
 	if _, err := os.Stat(runLogFilePath()); err != nil {
 		t.Fatalf("日志文件未落盘: %v", err)
 	}
