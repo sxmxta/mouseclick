@@ -2,6 +2,7 @@ package app
 
 import (
 	"sync"
+	"sync/atomic"
 )
 
 // 录制参数：与手工编辑的步骤表共用同一套数据模型
@@ -11,6 +12,9 @@ const (
 	recDragStepMs   = 25    // 与执行器的每步耗时一致，用来把拖拽时长换算成步数
 	recDragMinPx    = 5     // 位移小于该值算点击
 	recMinHoldMs    = 10
+
+	recDragSampleMs = 15 // 拖拽轨迹采样：最短时间间隔
+	recDragSamplePx = 3  // 拖拽轨迹采样：最短移动距离
 )
 
 // recItem 录制得到的一步，结束时再转换成 seqStep
@@ -23,7 +27,8 @@ type recItem struct {
 	param   int
 	delayMs int
 	repeat  int
-	at      uint32 // 该动作结束的时刻（钩子时间戳，毫秒）
+	path    []seqPoint // 拖拽轨迹采样点
+	at      uint32     // 该动作结束的时刻（钩子时间戳，毫秒）
 }
 
 // recKeyPending 一个已按下、还没抬起的按键
@@ -32,8 +37,7 @@ type recKeyPending struct {
 	mods []uint32
 }
 
-// recorder 录制状态机：鼠标只认按下 / 抬起 / 滚轮，键盘只认按键按下 / 抬起，
-// 移动过程不记。一次点击、一次按键各生成一步，不再合并成重复次数。
+// recorder 录制状态机：点击 / 滚轮 / 按键生成步骤；拖拽额外按采样点记录鼠标轨迹。
 type recorder struct {
 	mu      sync.Mutex
 	items   []recItem
@@ -44,6 +48,12 @@ type recorder struct {
 	downY   int32
 	downAt  uint32
 	wheelAt uint32
+
+	path         []seqPoint // 当前拖拽的轨迹采样
+	lastSampleAt uint32     // 上一个采样点的时间 / 位置
+	lastSampleX  int32
+	lastSampleY  int32
+	dragSample   atomic.Bool // 是否正在拖拽采样（钩子回调每帧先看它，避免无谓拷贝）
 
 	heldMods  map[uint32]bool
 	keyDownAt map[uint32]*recKeyPending
@@ -57,8 +67,15 @@ func (r *recorder) reset() {
 	r.lastEnd = 0
 	r.down = false
 	r.wheelAt = 0
+	r.path = nil
+	r.dragSample.Store(false)
 	r.heldMods = map[uint32]bool{}
 	r.keyDownAt = map[uint32]*recKeyPending{}
+}
+
+// wantsDragSample 钩子回调的廉价判断：只有在拖拽中才需要处理鼠标移动
+func (r *recorder) wantsDragSample() bool {
+	return r != nil && r.dragSample.Load()
 }
 
 // setSkipKeys 录制期间忽略这些键：启停 / 录制热键本身不能被录进步骤，
@@ -91,6 +108,9 @@ func (r *recorder) steps() []seqStep {
 			Param:   it.param,
 			DelayMs: it.delayMs,
 			Repeat:  it.repeat,
+		}
+		if it.action == actDrag && len(it.path) >= 2 {
+			st.Path = append([]seqPoint{}, it.path...)
 		}
 		out = append(out, st)
 	}
@@ -146,12 +166,17 @@ func (r *recorder) onEvent(kind int, btn clickButton, x, y int32, notches int, a
 		r.downBtn = btn
 		r.downX, r.downY, r.downAt = x, y, at
 		r.wheelAt = 0
+		// 开始拖拽轨迹采样：先记下起点
+		r.path = append(r.path[:0], seqPoint{X: x, Y: y})
+		r.lastSampleAt, r.lastSampleX, r.lastSampleY = at, x, y
+		r.dragSample.Store(true)
 
 	case recEvUp:
 		if !r.down || btn != r.downBtn {
 			return
 		}
 		r.down = false
+		r.dragSample.Store(false)
 		dur := tickGap(r.downAt, at)
 		delay := r.delayAt(r.downAt)
 		dx, dy := x-r.downX, y-r.downY
@@ -170,9 +195,17 @@ func (r *recorder) onEvent(kind int, btn clickButton, x, y int32, notches int, a
 			// 每次点击各记一步，不合并成重复次数：回放时才能按原来的节奏逐下执行
 			r.items = append(r.items, item)
 			r.lastEnd = at
+			r.path = nil
 			return
 		}
-		// 带位移：拖拽，按实际耗时换算步数
+		// 带位移：拖拽。收尾补上抬起位置，保留真实轨迹
+		if len(r.path) == 0 {
+			r.path = append(r.path, seqPoint{X: r.downX, Y: r.downY})
+		}
+		last := r.path[len(r.path)-1]
+		if last.X != x || last.Y != y {
+			r.path = append(r.path, seqPoint{X: x, Y: y})
+		}
 		item := recItem{
 			button:  r.downBtn,
 			action:  actDrag,
@@ -183,10 +216,12 @@ func (r *recorder) onEvent(kind int, btn clickButton, x, y int32, notches int, a
 			param:   clampInt(int(dur)/recDragStepMs, 2, maxDragSteps),
 			delayMs: int(delay),
 			repeat:  1,
+			path:    append([]seqPoint{}, r.path...),
 			at:      at,
 		}
 		r.items = append(r.items, item)
 		r.lastEnd = at
+		r.path = nil
 
 	case recEvWheel:
 		if notches == 0 {
@@ -217,6 +252,32 @@ func (r *recorder) onEvent(kind int, btn clickButton, x, y int32, notches int, a
 		r.lastEnd = at
 		r.wheelAt = at
 	}
+}
+
+// handleMove 拖拽中的鼠标移动：按时间/距离节流采样，记录真实轨迹
+func (r *recorder) handleMove(x, y int32, at uint32) {
+	if r == nil || !r.dragSample.Load() {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.down {
+		return
+	}
+	if len(r.path) >= 4*maxDragPathPoints {
+		return // 防御异常长的拖拽，归一化时还会抽稀
+	}
+	dx := abs32(x - r.lastSampleX)
+	dy := abs32(y - r.lastSampleY)
+	if dx == 0 && dy == 0 {
+		return
+	}
+	// 距离近且时间没到 → 跳过；距离明显（快速甩动）则立即采样
+	if tickGap(r.lastSampleAt, at) < recDragSampleMs && dx < 2*recDragSamplePx && dy < 2*recDragSamplePx {
+		return
+	}
+	r.path = append(r.path, seqPoint{X: x, Y: y})
+	r.lastSampleAt, r.lastSampleX, r.lastSampleY = at, x, y
 }
 
 // onKeyDown 键盘钩子回调：修饰键只更新按住状态，普通键等到抬起时才成步，

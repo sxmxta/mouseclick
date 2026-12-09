@@ -153,6 +153,34 @@ func TestStepVerifyNormalize(t *testing.T) {
 	}
 }
 
+func TestDragPathNormalize(t *testing.T) {
+	pts := make([]seqPoint, 0, maxDragPathPoints+40)
+	for i := 0; i < maxDragPathPoints+40; i++ {
+		pts = append(pts, seqPoint{X: int32(i), Y: int32(i)})
+	}
+	s := seqStep{Action: actDrag, X: 0, Y: 0, X2: 999, Y2: 999, Param: 12, Path: pts}
+	n := s.normalized()
+	if len(n.Path) < 2 || len(n.Path) > maxDragPathPoints {
+		t.Fatalf("path len = %d, want 2..%d", len(n.Path), maxDragPathPoints)
+	}
+	if n.X != n.Path[0].X || n.Y != n.Path[0].Y ||
+		n.X2 != n.Path[len(n.Path)-1].X || n.Y2 != n.Path[len(n.Path)-1].Y {
+		t.Fatalf("endpoints not synced: (%d,%d)->(%d,%d)", n.X, n.Y, n.X2, n.Y2)
+	}
+	if last := n.Path[len(n.Path)-1]; last.X != int32(maxDragPathPoints+39) {
+		t.Fatalf("loose last point = %+v", last)
+	}
+
+	one := seqStep{Action: actDrag, X: 5, Y: 5, X2: 6, Y2: 6, Path: []seqPoint{{X: 5, Y: 5}}}
+	if one.normalized().Path != nil {
+		t.Fatal("单点轨迹应清空并退回直线")
+	}
+	click := seqStep{Action: actClick, Path: []seqPoint{{X: 1, Y: 1}, {X: 2, Y: 2}}}
+	if click.normalized().Path != nil {
+		t.Fatal("非拖拽动作不应保留轨迹")
+	}
+}
+
 func TestScriptConfigFileRoundTrip(t *testing.T) {
 	hide := false
 	exp := scriptConfigFile{

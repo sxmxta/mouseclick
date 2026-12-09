@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -117,13 +118,20 @@ func moveBlock(seq []seqStep, idx []int, anchor, delta int) (out []seqStep, sel 
 }
 
 const (
-	maxStepRepeat = 1000
-	maxStepDelay  = 60000
-	maxStepHold   = 10000
-	maxDragSteps  = 60
-	maxWheelNotch = 30
-	maxSeqSteps   = 1000
+	maxStepRepeat     = 1000
+	maxStepDelay      = 60000
+	maxStepHold       = 10000
+	maxDragSteps      = 60
+	maxWheelNotch     = 30
+	maxSeqSteps       = 1000
+	maxDragPathPoints = 600 // 拖拽轨迹最多保留的采样点
 )
+
+// seqPoint 拖拽轨迹上的一个采样点（屏幕坐标）
+type seqPoint struct {
+	X int32 `json:"x"`
+	Y int32 `json:"y"`
+}
 
 // seqStep 序列中的一个动作。坐标使用屏幕坐标，-1 表示"不移动，用当前位置"。
 type seqStep struct {
@@ -148,6 +156,10 @@ type seqStep struct {
 
 	// 走到坐标专用：限时秒数，0 = 不限（一直走到到达或用户停止）
 	MoveTimeoutSec int `json:"moveTimeoutSec,omitempty"`
+
+	// 拖拽轨迹：录制时按采样点记录的鼠标路径；有轨迹时回放沿轨迹走，
+	// 没有时退回 起点→终点 的直线插值（手工步骤/旧配置）
+	Path []seqPoint `json:"path,omitempty"`
 }
 
 // seqConfig 序列配置
@@ -320,7 +332,58 @@ func (s seqStep) normalized() seqStep {
 			s.Param = maxStepHold
 		}
 	}
+
+	if s.Action == actDrag {
+		s.normalizePath()
+	} else {
+		s.Path = nil // 只有拖拽步骤用轨迹
+	}
 	return s
+}
+
+// normalizePath 清洗拖拽轨迹：夹紧坐标、去连续重复点、超长均匀抽稀（保留首尾），
+// 并让起点/终点坐标与轨迹端点保持一致；轨迹不足两个点时清空退回直线插值
+func (s *seqStep) normalizePath() {
+	if len(s.Path) == 0 {
+		return
+	}
+	path := make([]seqPoint, 0, len(s.Path))
+	for _, p := range s.Path {
+		x, y := clampScreenCoord(p.X), clampScreenCoord(p.Y)
+		if len(path) > 0 && path[len(path)-1].X == x && path[len(path)-1].Y == y {
+			continue
+		}
+		path = append(path, seqPoint{X: x, Y: y})
+		if len(path) > 4*maxDragPathPoints {
+			break // 防御异常大文件
+		}
+	}
+	if len(path) > maxDragPathPoints {
+		step := float64(len(path)-1) / float64(maxDragPathPoints-1)
+		thin := make([]seqPoint, 0, maxDragPathPoints)
+		for i := 0; i < maxDragPathPoints; i++ {
+			thin = append(thin, path[int(math.Round(float64(i)*step))])
+		}
+		thin[len(thin)-1] = path[len(path)-1]
+		path = thin
+	}
+	if len(path) < 2 {
+		s.Path = nil
+		return
+	}
+	s.Path = path
+	s.X, s.Y = path[0].X, path[0].Y
+	s.X2, s.Y2 = path[len(path)-1].X, path[len(path)-1].Y
+}
+
+func clampScreenCoord(v int32) int32 {
+	if v < -32768 {
+		return -32768
+	}
+	if v > 32767 {
+		return 32767
+	}
+	return v
 }
 
 func clampCoord(v int32) int32 {
@@ -391,6 +454,9 @@ func (s seqStep) listText(idx int) string {
 			end = fmt.Sprintf("(%d,%d)", s.X2, s.Y2)
 		}
 		fmt.Fprintf(&b, "拖拽(%s) %s→%s %d步", stepButtonLabel(s.Button), s.posText(), end, s.Param)
+		if len(s.Path) >= 2 {
+			fmt.Fprintf(&b, " · 轨迹%d点", len(s.Path))
+		}
 	case actWheel:
 		fmt.Fprintf(&b, "滚轮 %+d档 %s", s.Param, s.posText())
 	case actMove:

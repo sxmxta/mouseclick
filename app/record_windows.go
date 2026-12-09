@@ -69,15 +69,27 @@ var (
 	keyboardHookHandle uintptr
 
 	mouseHookCallback = syscall.NewCallback(func(nCode, wParam, lParam uintptr) uintptr {
-		if int32(nCode) >= 0 && isMouseRecordMessage(uint32(wParam)) && lParam != 0 {
-			// 用 RtlMoveMemory 把系统结构体拷进 Go 变量，避免 uintptr 直接转指针
-			var ev msllHook
-			copyHookStruct(uintptr(unsafe.Pointer(&ev)), lParam, unsafe.Sizeof(ev))
-			if ev.flags&llmhfInjected == 0 {
-				if r := currentRecorder(); r != nil {
-					r.handleHookMessage(uint32(wParam), &ev)
-				} else if p := currentRegionPicker(); p != nil {
-					p.handleMouseHook(uint32(wParam), &ev)
+		if int32(nCode) >= 0 && lParam != 0 {
+			msg := uint32(wParam)
+			isRec := isMouseRecordMessage(msg)
+			isMove := msg == wmMouseMove
+			// 移动消息只在拖拽采样期间处理：回调先做廉价判断，避免每次移动都拷贝结构体
+			if (isRec || isMove) && (!isMove || recorderWantsDragSample()) {
+				// 用 RtlMoveMemory 把系统结构体拷进 Go 变量，避免 uintptr 直接转指针
+				var ev msllHook
+				copyHookStruct(uintptr(unsafe.Pointer(&ev)), lParam, unsafe.Sizeof(ev))
+				if ev.flags&llmhfInjected == 0 {
+					if r := currentRecorder(); r != nil {
+						if isMove {
+							r.handleMove(ev.pt.x, ev.pt.y, ev.time)
+						} else {
+							r.handleHookMessage(msg, &ev)
+						}
+					} else if isRec {
+						if p := currentRegionPicker(); p != nil {
+							p.handleMouseHook(msg, &ev)
+						}
+					}
 				}
 			}
 		}
@@ -104,6 +116,11 @@ func currentRecorder() *recorder {
 	recActiveMu.Lock()
 	defer recActiveMu.Unlock()
 	return recActive
+}
+
+// recorderWantsDragSample 钩子回调的廉价判断：正在拖拽采样才处理鼠标移动
+func recorderWantsDragSample() bool {
+	return currentRecorder().wantsDragSample()
 }
 
 func installRecorder(r *recorder) {

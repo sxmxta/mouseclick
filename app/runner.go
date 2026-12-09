@@ -362,6 +362,30 @@ func (r *runner) execStep(stop <-chan struct{}, st seqStep) bool {
 			r.injectFail("拖拽按下")
 			return false
 		}
+		// 有录制轨迹：沿采样点回放真实路径；否则退回起点→终点直线插值
+		if len(st.Path) >= 2 {
+			lx, ly := st.Path[0].X, st.Path[0].Y
+			for i := 1; i < len(st.Path); i++ {
+				pt := st.Path[i]
+				if !pointerDragMoveTo(btn, pt.X, pt.Y) {
+					pointerUpAt(btn, lx, ly)
+					r.injectFail("拖拽移动")
+					return false
+				}
+				lx, ly = pt.X, pt.Y
+				if code := sleepGuard(stop, time.Duration(recDragSampleMs)*time.Millisecond); code != guardOK {
+					pointerUpAt(btn, lx, ly)
+					r.setStopReason(code)
+					return false
+				}
+			}
+			if !pointerUpAt(btn, lx, ly) {
+				r.injectFail("拖拽抬起")
+				return false
+			}
+			r.clickCnt.Add(1)
+			return true
+		}
 		lx, ly := st.X, st.Y
 		for i := 1; i <= steps; i++ {
 			x := st.X + (st.X2-st.X)*int32(i)/int32(steps)

@@ -830,6 +830,16 @@ func (m *TForm1) applyStep() {
 		m.setSeqTip("按键写法无法识别，可填 A、F5、Ctrl+C、Num+ 这类名称", true)
 		return
 	}
+	// 编辑拖拽步骤时若没改起终点，保留原录制轨迹（改了点位则退化为直线）
+	if st.Action == actDrag && len(st.Path) == 0 {
+		old := m.seq[m.editingStep]
+		if old.Action == actDrag && len(old.Path) >= 2 && st.hasPos() && st.hasEnd() &&
+			st.X == old.Path[0].X && st.Y == old.Path[0].Y &&
+			st.X2 == old.Path[len(old.Path)-1].X && st.Y2 == old.Path[len(old.Path)-1].Y {
+			st.Path = old.Path
+			st = st.normalized()
+		}
+	}
 	m.seq[m.editingStep] = st
 	m.reloadStepList()
 	m.persistSequence()

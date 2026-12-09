@@ -109,9 +109,35 @@ func TestRecorderSkipsHotkey(t *testing.T) {
 	}
 }
 
+func TestRecorderDragPath(t *testing.T) {
+	var r recorder
+	r.reset()
+	r.onEvent(recEvDown, btnLeft, 100, 100, 0, 1000)
+	r.handleMove(101, 101, 1005) // 距离/时间都太小：不采样
+	r.handleMove(130, 130, 1030)
+	r.handleMove(160, 130, 1060)
+	r.onEvent(recEvUp, btnLeft, 210, 160, 0, 1100)
+
+	steps := r.steps()
+	if len(steps) != 1 || steps[0].Action != actDrag {
+		t.Fatalf("steps = %+v", steps)
+	}
+	st := steps[0]
+	if len(st.Path) < 3 {
+		t.Fatalf("path points = %d, want >=3", len(st.Path))
+	}
+	if st.Path[0].X != 100 || st.Path[0].Y != 100 ||
+		st.Path[len(st.Path)-1].X != 210 || st.Path[len(st.Path)-1].Y != 160 {
+		t.Fatalf("path endpoints = %+v", st.Path)
+	}
+	if st.X != 100 || st.Y != 100 || st.X2 != 210 || st.Y2 != 160 {
+		t.Fatalf("drag endpoints = (%d,%d)->(%d,%d)", st.X, st.Y, st.X2, st.Y2)
+	}
+}
+
 func TestMouseRecordMessageFilter(t *testing.T) {
 	if isMouseRecordMessage(0x0200) { // WM_MOUSEMOVE
-		t.Fatal("鼠标移动不应进入录制")
+		t.Fatal("鼠标移动不应走普通录制消息通道（拖拽采样走单独廉价通道）")
 	}
 	if !isMouseRecordMessage(wmMouseWheel) {
 		t.Fatal("滚轮消息应进入录制")
