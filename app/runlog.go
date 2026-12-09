@@ -105,7 +105,7 @@ func runStopReasonText(code int32, fail string) string {
 		if fail != "" {
 			return fail
 		}
-		return "走到坐标失败"
+		return "自动走到坐标失败"
 	case limitStepFail:
 		if fail != "" {
 			return fail

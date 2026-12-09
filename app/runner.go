@@ -135,7 +135,7 @@ func (r *runner) clicks() int64 {
 
 // moveFail 记录走到坐标失败的原因；limitMoveFail 让界面显示详细信息
 func (r *runner) moveFail(msg string) {
-	slogf("走到坐标失败：%s", msg)
+	slogf("自动走到坐标失败：%s", msg)
 	r.failText.Store(msg)
 	r.stopReason.Store(int32(limitMoveFail))
 }

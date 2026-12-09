@@ -13,7 +13,7 @@ func (m *TForm1) initVerifyUI(parent lcl.IWinControl) {
 	m.CheckVerify = lcl.NewCheckBox(m)
 	m.CheckVerify.SetCaption("生效校验")
 	m.CheckVerify.SetLeft(16)
-	m.CheckVerify.SetTop(374)
+	m.CheckVerify.SetTop(350)
 	m.CheckVerify.SetWidth(84)
 	m.CheckVerify.SetHeight(22)
 	m.CheckVerify.SetParent(parent)
@@ -23,11 +23,11 @@ func (m *TForm1) initVerifyUI(parent lcl.IWinControl) {
 		}
 	})
 
-	m.BtnVerifyPick = m.seqButton(parent, "框选校验区", 104, 372, 104, 28, func(lcl.IObject) { m.startVerifyPickFlow() })
-	m.LabelVerifyRetry = m.seqLabel(parent, "重试", 216, 380, 36)
+	m.BtnVerifyPick = m.seqButton(parent, "框选校验区", 104, 348, 104, 28, func(lcl.IObject) { m.startVerifyPickFlow() })
+	m.LabelVerifyRetry = m.seqLabel(parent, "重试", 216, 356, 36)
 	m.LabelVerifyRetry.SetAlignment(types.TaRightJustify)
-	m.EditVerifyRetry = m.seqEdit(parent, "1", 254, 372, 40)
-	m.LabelVerifyInfo = m.seqLabel(parent, "未框选", 300, 380, 84)
+	m.EditVerifyRetry = m.seqEdit(parent, "1", 254, 348, 40)
+	m.LabelVerifyInfo = m.seqLabel(parent, "未框选", 300, 356, 84)
 	m.LabelVerifyInfo.Font().SetColor(colors.RGBToColor(110, 110, 110))
 	for _, c := range []lcl.IControl{m.CheckVerify, m.BtnVerifyPick, m.LabelVerifyRetry, m.EditVerifyRetry, m.LabelVerifyInfo} {
 		c.SetVisible(false)

@@ -15,18 +15,18 @@ func (m *TForm1) initRouteCommonUI() {
 	m.LabelRoute = m.seqLabel(m, "输入方式", 218, 244, 52)
 	m.LabelRoute.Font().SetColor(colors.RGBToColor(70, 74, 80))
 	m.ComboBoxRoute = m.seqCombo(m, routeNames, 0, 274, 240, 110, func(lcl.IObject) { m.onRouteChanged(0) })
-	m.ComboBoxRoute.SetHint("对所有动作生效：连点/双击、脚本里的点击/长按/拖拽/滚轮/按键/走到坐标")
+	m.ComboBoxRoute.SetHint("对所有动作生效：连点/双击、脚本里的点击/长按/拖拽/滚轮/按键/自动走到坐标")
 	m.ComboBoxRoute.SetShowHint(true)
 }
 
 // initRouteSeqUI 脚本面板里单独一行输入方式（通用开关：作用于所有动作）
 func (m *TForm1) initRouteSeqUI(parent lcl.IWinControl) {
-	m.LabelRouteSeq = m.seqLabel(parent, "输入方式", seqContentLeft, 538, seqLabelWidth)
-	m.ComboRouteSeq = m.seqCombo(parent, routeNames, 0, seqCtrlX, 530, 120, func(lcl.IObject) { m.onRouteChanged(1) })
-	m.ComboRouteSeq.SetHint("对所有动作生效：点击/长按/拖拽/滚轮/按键/走到坐标")
+	m.LabelRouteSeq = m.seqLabel(parent, "输入方式", seqContentLeft, 514, seqLabelWidth)
+	m.ComboRouteSeq = m.seqCombo(parent, routeNames, 0, seqCtrlX, 506, 120, func(lcl.IObject) { m.onRouteChanged(1) })
+	m.ComboRouteSeq.SetHint("对所有动作生效：点击/长按/拖拽/滚轮/按键/自动走到坐标")
 	m.ComboRouteSeq.SetShowHint(true)
-	m.BtnRouteBind = m.seqButton(parent, "绑定窗口", 216, 530, 76, 28, func(lcl.IObject) { m.bindGameWindow() })
-	m.LabelRouteTip = m.seqLabel(parent, "未绑定", 298, 538, 86)
+	m.BtnRouteBind = m.seqButton(parent, "绑定窗口", 216, 506, 76, 28, func(lcl.IObject) { m.bindGameWindow() })
+	m.LabelRouteTip = m.seqLabel(parent, "未绑定", 298, 514, 86)
 	m.LabelRouteTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
 	m.updateRouteTargetUI()
 }

@@ -444,7 +444,7 @@ func stepActionLabel(action string) string {
 	case actWheel:
 		return "滚轮"
 	case actMove:
-		return "走到坐标"
+		return "自动走到坐标"
 	default:
 		return "点击"
 	}
@@ -481,7 +481,7 @@ func (s seqStep) listText(idx int) string {
 	case actWheel:
 		fmt.Fprintf(&b, "滚轮 %+d档 %s", s.Param, s.posText())
 	case actMove:
-		fmt.Fprintf(&b, "走到 (%d,%d) 误差±%d", s.X, s.Y, s.Param)
+		fmt.Fprintf(&b, "自动走到 (%d,%d) 误差±%d", s.X, s.Y, s.Param)
 		if s.MoveTimeoutSec > 0 {
 			fmt.Fprintf(&b, " · 限时%ds", s.MoveTimeoutSec)
 		}

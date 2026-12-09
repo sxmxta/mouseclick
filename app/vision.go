@@ -90,7 +90,8 @@ func (v visionConfig) normalized() visionConfig {
 		v.Glyphs = trimmed
 	}
 	for ch, tpl := range v.Glyphs {
-		if len([]rune(ch)) != 1 || tpl.W < 2 || tpl.H < 2 || tpl.W > glyphMaxDim || tpl.H > glyphMaxDim ||
+		// 宽 1 像素的字形（如冒号）是合法模板，只过滤真正无效的
+		if len([]rune(ch)) != 1 || tpl.W < 1 || tpl.H < 2 || tpl.W > glyphMaxDim || tpl.H > glyphMaxDim ||
 			int32(len(tpl.Bits)) != tpl.W*tpl.H {
 			delete(v.Glyphs, ch)
 		}

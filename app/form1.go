@@ -126,7 +126,6 @@ type TForm1 struct {
 	LabelSeqHead  lcl.ILabel // 模式说明（脚本模式顶部）
 	LabelStepHead lcl.ILabel // ① 步骤
 	LabelActHead  lcl.ILabel // ② 动作
-	LabelActDesc  lcl.ILabel // 当前动作的一句话说明
 	LabelPosStart lcl.ILabel
 	LabelPosX1    lcl.ILabel
 	LabelPosY1    lcl.ILabel
@@ -168,24 +167,24 @@ type TForm1 struct {
 	hintHoldTill time.Time
 
 	// 识图走到坐标
-	vision          visionConfig
-	calib           *calibJob
-	BtnVisionPick   lcl.IButton
-	BtnMoveCalib    lcl.IButton
-	BtnGlyphSave    lcl.IButton
-	BtnGlyphImport  lcl.IButton
-	EditVisionText  lcl.IEdit
-	bindTimer       lcl.ITimer
-	regionTimer     lcl.ITimer
-	calibTimer      lcl.ITimer
-	pickPollTimer   lcl.ITimer
-	bindLeft        int
-	regionLeft      int
-	calibLeft       int
-	regionPickStart time.Time
-	glyphPending    []glyphSeg
-	visionPreviewAt time.Time
-	visionPreview   string
+	vision           visionConfig
+	calib            *calibJob
+	BtnVisionPick    lcl.IButton
+	BtnMoveCalib     lcl.IButton
+	BtnGlyphImport   lcl.IButton
+	LabelVisionState lcl.ILabel // 目标行右侧的实时识别坐标（走到坐标动作时显示）
+	visionStateTimer lcl.ITimer
+	bindTimer        lcl.ITimer
+	regionTimer      lcl.ITimer
+	calibTimer       lcl.ITimer
+	pickPollTimer    lcl.ITimer
+	bindLeft         int
+	regionLeft       int
+	calibLeft        int
+	regionPickStart  time.Time
+	glyphPending     []glyphSeg
+	lastVisionStatus string // 底部识图引导文案（变化时写一次日志）
+	lastLiveNote     string // 实时识别失败原因（变化时写一次日志）
 
 	// 输入方式（真实注入 / 窗口消息）
 	LabelRoute    lcl.ILabel
@@ -723,16 +722,16 @@ func (m *TForm1) movePreflight(steps []seqStep) string {
 	}
 	v := m.vision
 	if v.Process == "" && v.Pid == 0 {
-		return "步骤里有走到坐标：先在「输入方式」行点「绑定窗口」"
+		return "步骤里有自动走到坐标：先在「输入方式」行点「绑定窗口」"
 	}
 	if !v.regionReady() {
-		return "步骤里有走到坐标：先「框选坐标位置」坐标区"
+		return "步骤里有自动走到坐标：先「框选坐标位置」坐标区"
 	}
 	if len(v.Glyphs) == 0 {
-		return "步骤里有走到坐标：先在「当前坐标」学习字形"
+		return "步骤里有自动走到坐标：先「框选坐标位置」学习字形，或点「导入模板」"
 	}
 	if !v.Calibrated {
-		return "步骤里有走到坐标：先「校准移动」"
+		return "步骤里有自动走到坐标：先「校准移动」"
 	}
 	return ""
 }
@@ -1024,7 +1023,7 @@ func (m *TForm1) refreshSeqHint(state runState, clicked int64) {
 		if m.stepActionAt(step) == actMove {
 			info := m.run.moveInfoText()
 			if info == "" {
-				info = "走到坐标：正在读取当前坐标…"
+				info = "自动走到坐标：正在读取当前坐标…"
 			}
 			m.showHint(info+"（Esc 急停）", false)
 			return
@@ -1044,9 +1043,16 @@ func (m *TForm1) refreshSeqHint(state runState, clicked int64) {
 			m.showHint("序列已跑完，自动停止", false)
 		default:
 			if m.ComboAct.ItemIndex() == actMoveIndex && m.PanelSeq.Visible() {
-				m.showHint(m.visionStatusText(), false)
-				return
+				if s := m.visionStatusText(); s != "" {
+					if s != m.lastVisionStatus {
+						m.lastVisionStatus = s
+						slogf("自动走到坐标状态：%s", s)
+					}
+					m.showHint(s, false)
+					return
+				}
 			}
+			m.lastVisionStatus = ""
 			if len(m.seq) == 0 {
 				m.showHint("点「● 录制」录一段操作，或「新增步骤」手工加一步", false)
 			} else {

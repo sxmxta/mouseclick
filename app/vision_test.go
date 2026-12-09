@@ -409,6 +409,25 @@ func TestMoveToleranceZeroDefault(t *testing.T) {
 	}
 }
 
+// TestNormalizedKeepsNarrowGlyph 1 像素宽的冒号模板不能在配置加载时被清掉
+func TestNormalizedKeepsNarrowGlyph(t *testing.T) {
+	v := visionConfig{Glyphs: map[string]glyphTpl{
+		":": {W: 1, H: 6, Bits: make([]byte, 6)},
+		"0": {W: 5, H: 8, Bits: make([]byte, 40)},
+		"坏": {W: 0, H: 0, Bits: nil},
+	}}
+	n := v.normalized()
+	if _, ok := n.Glyphs[":"]; !ok {
+		t.Fatal("单像素宽的冒号模板不应被清掉")
+	}
+	if _, ok := n.Glyphs["0"]; !ok {
+		t.Fatal("正常模板不应被清掉")
+	}
+	if _, ok := n.Glyphs["坏"]; ok {
+		t.Fatal("无效模板应被清掉")
+	}
+}
+
 func TestSegmentsNeedLearningAndSignature(t *testing.T) {
 	img := drawTestDigits(40, 12, [][4]int32{
 		{2, 2, 4, 11},

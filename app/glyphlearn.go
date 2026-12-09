@@ -13,7 +13,7 @@ import (
 )
 
 // 字形学习增强：
-// A. 框选后弹出置顶小输入条，直接输入当前坐标回车保存，不用切回主窗找输入框；
+// A. 框选后弹出置顶小输入条，直接输入当前坐标回车保存，不用切回主窗；
 // B. 学过一次后自动“连续采字”：走动让坐标变化，遇到没学过的字形就弹小条，
 //
 //	补输 1~2 次即可学齐 0–9，不用反复框选。
@@ -142,14 +142,15 @@ func (m *TForm1) onGlyphPromptSave() {
 	m.showHint("已保存，继续采字：还缺数字 "+missing+"，走两步让坐标变化", false)
 }
 
-// onGlyphPromptCancel 取消/关闭输入条：采字中则停止采字；否则保留已切好的字形供手动保存
+// onGlyphPromptCancel 取消/关闭输入条：采字中则停止采字；否则丢弃这次切出的字形
 func (m *TForm1) onGlyphPromptCancel() {
 	m.hideGlyphPrompt()
 	if m.harvestActive {
 		m.stopGlyphHarvest("已停止连续采字")
 		return
 	}
-	m.showHint("已取消：可稍后在「当前坐标」里手动填数字并点「保存字形」", false)
+	m.glyphPending = nil
+	m.showHint("已取消：字形未保存，可再点「框选坐标位置」重新学习", false)
 }
 
 // learnGlyphsWithText 把切好的字形和输入坐标逐字符配对并保存；返回剩余缺失数字

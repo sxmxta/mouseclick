@@ -18,7 +18,7 @@ const (
 	seqContentLeft        = 16
 	seqContentWidth       = 368
 	seqPanelTop           = 112
-	seqPanelHeightCompact = 600 // 基准高度：无工具行、无终点行、无校验行
+	seqPanelHeightCompact = 576 // 基准高度：无工具行、无终点行、无校验行
 	seqLabelWidth         = 72
 	seqCtrlX              = 92
 	seqLabel2X            = 232
@@ -37,7 +37,7 @@ const (
 	actMoveIndex
 )
 
-var seqActionNames = []string{"点击", "长按", "拖拽", "滚轮", "按键", "走到坐标"}
+var seqActionNames = []string{"点击", "长按", "拖拽", "滚轮", "按键", "自动走到坐标"}
 
 // initSequenceUI 创建脚本模式所需的全部控件。这些控件不在 Designer 布局里，
 // 只在脚本模式显示，不影响现有的单击/双击界面。
@@ -104,14 +104,14 @@ func (m *TForm1) initSequenceUI() {
 	panel.SetVisible(false)
 	m.PanelSeq = panel
 
-	// ②/③ 及列表放进可滚动容器：窗口高度受限（小屏 1366×768）时可上下滚动
+	// ②/③ 及列表放进容器；高度按内容撑开，不出现滚动条
 	sb := lcl.NewScrollBox(m)
 	sb.SetParent(panel)
 	sb.SetLeft(0)
 	sb.SetTop(0)
 	sb.SetWidth(seqFormWidth)
 	sb.SetHeight(seqPanelHeightCompact)
-	sb.SetAutoScroll(true)
+	sb.SetAutoScroll(false) // 高度按内容撑开，不允许滚轮/滚动条滚动
 	sb.SetColor(colors.RGBToColor(255, 255, 255))
 	m.SeqScroll = sb
 	p := lcl.IWinControl(sb) // 后续控件统一挂到滚动容器里
@@ -119,17 +119,20 @@ func (m *TForm1) initSequenceUI() {
 	m.LabelStepHead = m.seqHead(sb, "① 步骤列表", 4)
 	m.LabelActHead = m.seqHead(sb, "② 动作设置", 192)
 	m.LabelRunHead = m.seqHead(sb, "③ 运行设置", 374)
-	m.LabelRunHead.SetWidth(140)
-	m.BtnImportCfg = m.seqButton(sb, "导入", 168, 378, 44, 24, func(lcl.IObject) { m.importScriptConfig() })
+	m.LabelRunHead.SetWidth(84)
+	m.BtnImportCfg = m.seqButton(sb, "导入", 100, 378, 40, 24, func(lcl.IObject) { m.importScriptConfig() })
 	m.BtnImportCfg.SetHint("从 JSON 文件导入完整脚本配置（步骤 + 运行设置 + 识图/校准）")
 	m.BtnImportCfg.SetShowHint(true)
-	m.BtnExportCfg = m.seqButton(sb, "导出", 218, 378, 44, 24, func(lcl.IObject) { m.exportScriptConfig() })
+	m.BtnExportCfg = m.seqButton(sb, "导出", 144, 378, 40, 24, func(lcl.IObject) { m.exportScriptConfig() })
 	m.BtnExportCfg.SetHint("把完整脚本配置导出成 JSON 文件")
 	m.BtnExportCfg.SetShowHint(true)
-	m.BtnShowLog = m.seqButton(sb, "执行日志", 268, 378, 64, 24, func(lcl.IObject) { m.toggleLogPanel() })
+	m.BtnGlyphImport = m.seqButton(sb, "导入模板", 188, 378, 68, 24, func(lcl.IObject) { m.importGlyphTemplates() })
+	m.BtnGlyphImport.SetHint("导入数字模板：0.png–9.png，分隔符可选 mh.png=冒号；导入后不再逐个学字")
+	m.BtnGlyphImport.SetShowHint(true)
+	m.BtnShowLog = m.seqButton(sb, "执行日志", 260, 378, 64, 24, func(lcl.IObject) { m.toggleLogPanel() })
 	m.BtnShowLog.SetHint("打开 / 关闭主窗右侧的执行日志面板")
 	m.BtnShowLog.SetShowHint(true)
-	m.BtnHelp = m.seqButton(sb, "说明", 336, 378, 48, 24, func(lcl.IObject) { m.toggleHelpWindow() })
+	m.BtnHelp = m.seqButton(sb, "说明", 328, 378, 48, 24, func(lcl.IObject) { m.toggleHelpWindow() })
 	m.BtnHelp.SetHint("查看脚本使用说明（大白话版）：开着小窗也能继续操作")
 	m.BtnHelp.SetShowHint(true)
 	m.initLogPanel()
@@ -168,18 +171,15 @@ func (m *TForm1) initSequenceUI() {
 	m.LabelBtn = m.seqLabel(p, "按键", seqLabel2X, 226, seqLabel2Width)
 	m.ComboBtn = m.seqCombo(p, []string{"左键", "中键", "右键"}, 0, seqCtrl2X, 218, seqCtrl2Width, nil)
 
-	m.LabelActDesc = m.seqLabel(p, "", seqContentLeft, 250, seqContentWidth)
-	m.LabelActDesc.Font().SetColor(colors.RGBToColor(110, 110, 110))
-
-	m.LabelPosStart = m.seqLabel(p, "位置", seqContentLeft, 282, 60)
-	m.LabelPosX1 = m.seqLabel(p, "X", 76, 282, 16)
-	m.EditX = m.seqEdit(p, "", 92, 274, 72)
-	m.LabelPosY1 = m.seqLabel(p, "Y", 168, 282, 16)
-	m.EditY = m.seqEdit(p, "", 184, 274, 72)
-	m.BtnPickFrom = m.seqButton(p, "取点", seqCtrl2X, 272, seqCtrl2Width, 28, func(lcl.IObject) { m.onPickFrom() })
+	m.LabelPosStart = m.seqLabel(p, "位置", seqContentLeft, 258, 60)
+	m.LabelPosX1 = m.seqLabel(p, "X", 76, 258, 16)
+	m.EditX = m.seqEdit(p, "", 92, 250, 72)
+	m.LabelPosY1 = m.seqLabel(p, "Y", 168, 258, 16)
+	m.EditY = m.seqEdit(p, "", 184, 250, 72)
+	m.BtnPickFrom = m.seqButton(p, "取点", seqCtrl2X, 248, seqCtrl2Width, 28, func(lcl.IObject) { m.onPickFrom() })
 
 	// 键盘步骤的按键输入：和位置行共用一块区域，按动作类型显隐
-	m.LabelKeyCap = m.seqLabel(p, "键", seqContentLeft, 282, 60)
+	m.LabelKeyCap = m.seqLabel(p, "键", seqContentLeft, 258, 60)
 	m.ComboKey = lcl.NewComboBox(m)
 	m.ComboKey.SetStyle(types.CsDropDown)
 	for _, name := range keyPresetNames() {
@@ -187,64 +187,64 @@ func (m *TForm1) initSequenceUI() {
 	}
 	m.ComboKey.SetText("A")
 	m.ComboKey.SetLeft(seqCtrlX)
-	m.ComboKey.SetTop(274)
+	m.ComboKey.SetTop(250)
 	m.ComboKey.SetWidth(140)
 	m.ComboKey.SetHeight(24)
 	m.ComboKey.SetParent(p)
 	m.ComboKey.SetVisible(false)
 	m.LabelKeyCap.SetVisible(false)
-	m.LabelKeyTip = m.seqLabel(p, "可输入 Ctrl+C、F5、A 等", 240, 282, 128)
+	m.LabelKeyTip = m.seqLabel(p, "可输入 Ctrl+C、F5、A 等", 240, 258, 128)
 	m.LabelKeyTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
 	m.LabelKeyTip.SetVisible(false)
 
-	m.LabelPosEnd = m.seqLabel(p, "终点", seqContentLeft, 314, 60)
-	m.LabelPosX2 = m.seqLabel(p, "X", 76, 314, 16)
-	m.EditX2 = m.seqEdit(p, "", 92, 306, 72)
-	m.LabelPosY2 = m.seqLabel(p, "Y", 168, 314, 16)
-	m.EditY2 = m.seqEdit(p, "", 184, 306, 72)
-	m.BtnPickTo = m.seqButton(p, "取终点", seqCtrl2X, 304, seqCtrl2Width, 28, func(lcl.IObject) { m.pickCursor(1) })
+	m.LabelPosEnd = m.seqLabel(p, "终点", seqContentLeft, 290, 60)
+	m.LabelPosX2 = m.seqLabel(p, "X", 76, 290, 16)
+	m.EditX2 = m.seqEdit(p, "", 92, 282, 72)
+	m.LabelPosY2 = m.seqLabel(p, "Y", 168, 290, 16)
+	m.EditY2 = m.seqEdit(p, "", 184, 282, 72)
+	m.BtnPickTo = m.seqButton(p, "取终点", seqCtrl2X, 280, seqCtrl2Width, 28, func(lcl.IObject) { m.pickCursor(1) })
 
-	m.LabelParam = m.seqLabel(p, "参数", seqContentLeft, 314, seqLabelWidth)
-	m.EditParam = m.seqEdit(p, "", seqCtrlX, 306, 60)
-	m.LabelParamTip = m.seqLabel(p, "", 158, 314, 226)
+	m.LabelParam = m.seqLabel(p, "参数", seqContentLeft, 290, seqLabelWidth)
+	m.EditParam = m.seqEdit(p, "", seqCtrlX, 282, 60)
+	m.LabelParamTip = m.seqLabel(p, "", 158, 290, 226)
 	m.LabelParamTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
 
-	m.LabelGap = m.seqLabel(p, "间隔", seqContentLeft, 346, seqLabelWidth)
-	m.EditGap = m.seqEdit(p, "50", seqCtrlX, 338, 60)
-	m.LabelGapMs = m.seqLabel(p, "ms", 158, 346, 20)
-	m.LabelRepeat = m.seqLabel(p, "重复", seqLabel2X, 346, seqLabel2Width)
-	m.EditRepeat = m.seqEdit(p, "1", seqCtrl2X, 338, seqCtrl2Width)
+	m.LabelGap = m.seqLabel(p, "间隔", seqContentLeft, 322, seqLabelWidth)
+	m.EditGap = m.seqEdit(p, "50", seqCtrlX, 314, 60)
+	m.LabelGapMs = m.seqLabel(p, "ms", 158, 322, 20)
+	m.LabelRepeat = m.seqLabel(p, "重复", seqLabel2X, 322, seqLabel2Width)
+	m.EditRepeat = m.seqEdit(p, "1", seqCtrl2X, 314, seqCtrl2Width)
 
-	m.LabelLoop = m.seqLabel(p, "循环", seqContentLeft, 410, seqLabelWidth)
-	m.ComboLoop = m.seqCombo(p, []string{"跑一遍", "循环 N 次", "一直循环"}, 0, seqCtrlX, 402, 120, nil)
-	m.LabelLoopCnt = m.seqLabel(p, "次数", seqLabel2X, 410, seqLabel2Width)
-	m.EditLoopCnt = m.seqEdit(p, "1", seqCtrl2X, 402, seqCtrl2Width)
+	m.LabelLoop = m.seqLabel(p, "循环", seqContentLeft, 386, seqLabelWidth)
+	m.ComboLoop = m.seqCombo(p, []string{"跑一遍", "循环 N 次", "一直循环"}, 0, seqCtrlX, 378, 120, nil)
+	m.LabelLoopCnt = m.seqLabel(p, "次数", seqLabel2X, 386, seqLabel2Width)
+	m.EditLoopCnt = m.seqEdit(p, "1", seqCtrl2X, 378, seqCtrl2Width)
 
-	m.LabelMaxDur = m.seqLabel(p, "总时长", seqContentLeft, 442, seqLabelWidth)
-	m.EditMaxDur = m.seqEdit(p, "0", seqCtrlX, 434, 60)
-	m.LabelMaxSec = m.seqLabel(p, "秒", 158, 442, 16)
-	m.LabelMaxClick = m.seqLabel(p, "最多(次)", seqLabel2X, 442, seqLabel2Width)
-	m.EditMaxClick = m.seqEdit(p, "0", seqCtrl2X, 434, seqCtrl2Width)
+	m.LabelMaxDur = m.seqLabel(p, "总时长", seqContentLeft, 418, seqLabelWidth)
+	m.EditMaxDur = m.seqEdit(p, "0", seqCtrlX, 410, 60)
+	m.LabelMaxSec = m.seqLabel(p, "秒", 158, 418, 16)
+	m.LabelMaxClick = m.seqLabel(p, "最多(次)", seqLabel2X, 418, seqLabel2Width)
+	m.EditMaxClick = m.seqEdit(p, "0", seqCtrl2X, 410, seqCtrl2Width)
 
-	m.LabelDelay = m.seqLabel(p, "延迟", seqContentLeft, 474, seqLabelWidth)
-	m.EditDelay = m.seqEdit(p, "0", seqCtrlX, 466, 60)
-	m.LabelDelayTip = m.seqLabel(p, "秒 · 0 为立即开始", 158, 474, 226)
+	m.LabelDelay = m.seqLabel(p, "延迟", seqContentLeft, 450, seqLabelWidth)
+	m.EditDelay = m.seqEdit(p, "0", seqCtrlX, 442, 60)
+	m.LabelDelayTip = m.seqLabel(p, "秒 · 0 为立即开始", 158, 450, 226)
 	m.LabelDelayTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
 
 	m.initRouteSeqUI(p)
-	m.LabelRecKey = m.seqLabel(p, "录制热键", seqContentLeft, 538, seqLabelWidth)
+	m.LabelRecKey = m.seqLabel(p, "录制热键", seqContentLeft, 514, seqLabelWidth)
 	recNames := make([]string, 0, len(hotkeyOptions))
 	for _, opt := range hotkeyOptions {
 		recNames = append(recNames, opt.name)
 	}
-	m.ComboRecKey = m.seqCombo(p, recNames, defaultRecordHotkeyIndex, seqCtrlX, 530, 120, func(lcl.IObject) { m.onRecordHotkeyChanged() })
+	m.ComboRecKey = m.seqCombo(p, recNames, defaultRecordHotkeyIndex, seqCtrlX, 506, 120, func(lcl.IObject) { m.onRecordHotkeyChanged() })
 	m.ComboRecKey.SetHint("随时按录制热键开始 / 停止录制")
 	m.ComboRecKey.SetShowHint(true)
 
 	m.CheckRecordHide = lcl.NewCheckBox(m)
 	m.CheckRecordHide.SetCaption("录制时隐藏窗口")
 	m.CheckRecordHide.SetLeft(220)
-	m.CheckRecordHide.SetTop(532)
+	m.CheckRecordHide.SetTop(508)
 	m.CheckRecordHide.SetWidth(160)
 	m.CheckRecordHide.SetHeight(22)
 	m.CheckRecordHide.SetParent(p)
@@ -262,7 +262,7 @@ func (m *TForm1) initSequenceUI() {
 		l.SetAlignment(types.TaRightJustify)
 	}
 
-	m.LabelSeqTip = m.seqLabel(p, "取点会倒计时 3 秒，先把鼠标移到目标位置", seqContentLeft, 574, seqContentWidth)
+	m.LabelSeqTip = m.seqLabel(p, "取点会倒计时 3 秒，先把鼠标移到目标位置", seqContentLeft, 550, seqContentWidth)
 	m.LabelSeqTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
 
 	m.pickTimer = lcl.NewTimer(m)
@@ -401,43 +401,36 @@ func (m *TForm1) updateActionUI() {
 	if isMove && m.EditParam != nil && m.EditParam.Text() == "" {
 		m.EditParam.SetText("0") // 误差默认 0：切到走到坐标时把默认值显示出来
 	}
-	var desc, paramCap, paramTip, posCap string
+	var paramCap, paramTip, posCap string
 	posCap = "位置"
 	if isMove {
-		desc = "走到坐标：识图后点地面移动；先绑定窗口并框选学习、校准移动"
 		posCap = "目标"
 		paramCap = "误差"
 		paramTip = "允许偏差，0=必须精确到目标格"
 	} else {
 		switch idx {
 		case actHoldIndex:
-			desc = "长按：按住不放，保持指定毫秒后松开；留空 = 当前光标"
 			paramCap = "长按"
 			paramTip = "毫秒"
 			m.BtnPickFrom.SetCaption("取点")
 		case actDragIndex:
-			desc = "拖拽：在起点按下不放，移到终点后再松开"
 			paramCap = "步数"
 			paramTip = "分几次移动（2–60，越大越慢）"
 			posCap = "起点"
 			m.BtnPickFrom.SetCaption("取起点")
 		case actWheelIndex:
-			desc = "滚轮：在坐标处滚动，不需要选按键；留空 = 当前光标"
 			paramCap = "档数"
 			paramTip = "正数向上，负数向下"
 			m.BtnPickFrom.SetCaption("取点")
 		case actKeyIndex:
-			desc = "按键：按一次指定键，支持 Ctrl+C、Shift+F5 这类组合键"
 			paramCap = "按住"
 			paramTip = "毫秒（默认 30）"
 		default:
-			desc = "点击：在坐标处按一次（默认 30ms）；留空 = 当前光标"
 			paramCap = "按住"
 			paramTip = "毫秒（默认 30）"
 			m.BtnPickFrom.SetCaption("取点")
 		}
 	}
-	m.LabelActDesc.SetCaption(desc)
 	m.LabelPosStart.SetCaption(posCap)
 	m.LabelParam.SetCaption(paramCap)
 	m.LabelParamTip.SetCaption(paramTip)
@@ -491,18 +484,8 @@ func (m *TForm1) seqPanelHeight() int32 {
 	return h
 }
 
-const seqNonClientEstimate = 39 // 标题栏+边框的近似高度
-
-// seqViewportHeight 窗口可用高度内的面板可视高度；内容更高时由滚动容器滚动
+// seqViewportHeight 面板可视高度 = 内容高度：窗口按内容撑开，不再出现滚动条
 func (m *TForm1) seqViewportHeight(content int32) int32 {
-	maxOuter := screenWorkHeight() - 10
-	maxVP := maxOuter - seqNonClientEstimate - (seqPanelTop + 12 + 58 + 64)
-	if maxVP < 200 {
-		maxVP = 200
-	}
-	if content > maxVP {
-		return maxVP
-	}
 	return content
 }
 
@@ -525,68 +508,70 @@ func (m *TForm1) layoutSeqFields() {
 		vshift = 32
 	}
 
-	// 生效校验行占 378 这一行（仅非走到坐标动作显示）
-	m.CheckVerify.SetTop(374 + shift)
-	m.BtnVerifyPick.SetTop(372 + shift)
-	m.LabelVerifyRetry.SetTop(380 + shift)
-	m.EditVerifyRetry.SetTop(372 + shift)
-	m.LabelVerifyInfo.SetTop(380 + shift)
+	// 生效校验行占 354 这一行（仅非自动走到坐标动作显示）
+	m.CheckVerify.SetTop(350 + shift)
+	m.BtnVerifyPick.SetTop(348 + shift)
+	m.LabelVerifyRetry.SetTop(356 + shift)
+	m.EditVerifyRetry.SetTop(348 + shift)
+	m.LabelVerifyInfo.SetTop(356 + shift)
 
-	m.LabelParam.SetTop(314 + shift)
-	m.EditParam.SetTop(306 + shift)
-	m.LabelParamTip.SetTop(314 + shift)
+	m.LabelParam.SetTop(290 + shift)
+	m.EditParam.SetTop(282 + shift)
+	m.LabelParamTip.SetTop(290 + shift)
 
-	m.LabelGap.SetTop(346 + shift)
-	m.EditGap.SetTop(338 + shift)
-	m.LabelGapMs.SetTop(346 + shift)
-	m.LabelRepeat.SetTop(346 + shift)
-	m.EditRepeat.SetTop(338 + shift)
+	m.LabelGap.SetTop(322 + shift)
+	m.EditGap.SetTop(314 + shift)
+	m.LabelGapMs.SetTop(322 + shift)
+	m.LabelRepeat.SetTop(322 + shift)
+	m.EditRepeat.SetTop(314 + shift)
 
-	// 导入 / 导出 / 执行日志 / 说明 工具行
-	toolTop := 378 + shift + vshift
+	// 导入 / 导出 / 导入模板 / 执行日志 / 说明 工具行
+	toolTop := 354 + shift + vshift
 	m.BtnImportCfg.SetTop(toolTop)
 	m.BtnExportCfg.SetTop(toolTop)
+	m.BtnGlyphImport.SetTop(toolTop)
 	m.BtnShowLog.SetTop(toolTop)
 	m.BtnHelp.SetTop(toolTop)
 
-	m.LabelRunHead.SetTop(410 + shift + vshift)
-	m.LabelLoop.SetTop(442 + shift + vshift)
-	m.ComboLoop.SetTop(434 + shift + vshift)
-	m.LabelLoopCnt.SetTop(442 + shift + vshift)
-	m.EditLoopCnt.SetTop(434 + shift + vshift)
+	m.LabelRunHead.SetTop(386 + shift + vshift)
+	m.LabelLoop.SetTop(418 + shift + vshift)
+	m.ComboLoop.SetTop(410 + shift + vshift)
+	m.LabelLoopCnt.SetTop(418 + shift + vshift)
+	m.EditLoopCnt.SetTop(410 + shift + vshift)
 
-	m.LabelMaxDur.SetTop(474 + shift + vshift)
-	m.EditMaxDur.SetTop(466 + shift + vshift)
-	m.LabelMaxSec.SetTop(474 + shift + vshift)
-	m.LabelMaxClick.SetTop(474 + shift + vshift)
-	m.EditMaxClick.SetTop(466 + shift + vshift)
+	m.LabelMaxDur.SetTop(450 + shift + vshift)
+	m.EditMaxDur.SetTop(442 + shift + vshift)
+	m.LabelMaxSec.SetTop(450 + shift + vshift)
+	m.LabelMaxClick.SetTop(450 + shift + vshift)
+	m.EditMaxClick.SetTop(442 + shift + vshift)
 
-	m.LabelDelay.SetTop(506 + shift + vshift)
-	m.EditDelay.SetTop(498 + shift + vshift)
-	m.LabelDelayTip.SetTop(506 + shift + vshift)
+	m.LabelDelay.SetTop(482 + shift + vshift)
+	m.EditDelay.SetTop(474 + shift + vshift)
+	m.LabelDelayTip.SetTop(482 + shift + vshift)
 
-	m.LabelRouteSeq.SetTop(538 + shift + vshift)
-	m.ComboRouteSeq.SetTop(530 + shift + vshift)
-	m.BtnRouteBind.SetTop(530 + shift + vshift)
-	m.LabelRouteTip.SetTop(538 + shift + vshift)
+	m.LabelRouteSeq.SetTop(514 + shift + vshift)
+	m.ComboRouteSeq.SetTop(506 + shift + vshift)
+	m.BtnRouteBind.SetTop(506 + shift + vshift)
+	m.LabelRouteTip.SetTop(514 + shift + vshift)
 
-	m.LabelRecKey.SetTop(570 + shift + vshift)
-	m.ComboRecKey.SetTop(562 + shift + vshift)
-	m.CheckRecordHide.SetTop(564 + shift + vshift)
-	// 走到坐标时这一行换成「当前坐标 + 保存字形 + 导入模板」，跟着录制热键行一起移动
-	m.EditVisionText.SetTop(562 + shift + vshift)
-	m.BtnGlyphSave.SetTop(562 + shift + vshift)
-	m.BtnGlyphImport.SetTop(562 + shift + vshift)
+	m.LabelRecKey.SetTop(546 + shift + vshift)
+	m.ComboRecKey.SetTop(538 + shift + vshift)
+	m.CheckRecordHide.SetTop(540 + shift + vshift)
 
-	m.LabelSeqTip.SetTop(606 + shift + vshift)
+	m.LabelVisionState.SetTop(253 + shift + vshift)
+	tipTop := int32(582 + shift + vshift)
+	if m.ComboAct != nil && m.ComboAct.ItemIndex() == actMoveIndex {
+		tipTop = 546 + shift + vshift // 走到坐标时录制行隐藏，提示上移收掉空白
+	}
+	m.LabelSeqTip.SetTop(tipTop)
 
 	contentH := m.seqPanelHeight()
 	vp := m.seqViewportHeight(contentH)
 	if m.SeqScroll != nil {
 		m.SeqScroll.SetHeight(vp)
 		if vb := m.SeqScroll.VertScrollBar(); vb != nil {
-			vb.SetRange(contentH)
-			vb.SetVisible(contentH > vp)
+			vb.SetRange(0)
+			vb.SetVisible(false)
 		}
 		if hb := m.SeqScroll.HorzScrollBar(); hb != nil {
 			hb.SetRange(0)
@@ -916,7 +901,7 @@ func (m *TForm1) addStep() {
 		return
 	}
 	if st.Action == actMove && !st.hasPos() {
-		m.setSeqTip("走到坐标需要目标 X/Y（0–32767，可先绑定窗口并校准移动）", true)
+		m.setSeqTip("自动走到坐标需要目标 X/Y（0–32767，可先绑定窗口并校准移动）", true)
 		return
 	}
 	if st.Action != actMove && m.CheckVerify.Checked() && (m.verifyBufW < 4 || m.verifyBufH < 4) {

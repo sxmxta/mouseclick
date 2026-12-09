@@ -6,22 +6,27 @@ import (
 	"time"
 
 	"github.com/energye/lcl/lcl"
+	"github.com/energye/lcl/types/colors"
 )
 
 // ---------- 识图走位界面：绑定窗口 / 框选坐标区 / 学习字形 / 校准移动 ----------
 
 // initVisionUI 在脚本面板里创建「走到坐标」专用的控件，平时隐藏
 func (m *TForm1) initVisionUI(parent lcl.IWinControl) {
-	m.BtnVisionPick = m.seqButton(parent, "框选坐标位置", 158, 304, 110, 28, func(lcl.IObject) { m.startRegionPickFlow() })
-	m.BtnMoveCalib = m.seqButton(parent, "校准移动", 274, 304, 110, 28, func(lcl.IObject) { m.startMoveCalibration() })
-	m.EditVisionText = m.seqEdit(parent, "", 92, 530, 120)
-	m.BtnGlyphSave = m.seqButton(parent, "保存字形", 216, 530, 96, 28, func(lcl.IObject) { m.saveGlyphTemplates() })
-	m.BtnGlyphImport = m.seqButton(parent, "导入模板", 316, 530, 68, 28, func(lcl.IObject) { m.importGlyphTemplates() })
-	m.BtnGlyphImport.SetHint("从 0.png–9.png 导入数字模板（分隔符可选 mh.png=冒号），导入后不再逐个学字")
-	m.BtnGlyphImport.SetShowHint(true)
-	for _, c := range []lcl.IWinControl{m.BtnVisionPick, m.BtnMoveCalib, m.EditVisionText, m.BtnGlyphSave, m.BtnGlyphImport} {
+	m.BtnVisionPick = m.seqButton(parent, "框选坐标位置", 158, 280, 110, 28, func(lcl.IObject) { m.startRegionPickFlow() })
+	m.BtnMoveCalib = m.seqButton(parent, "校准移动", 274, 280, 110, 28, func(lcl.IObject) { m.startMoveCalibration() })
+	m.LabelVisionState = m.seqLabel(parent, "", 260, 253, 124)
+	m.LabelVisionState.Font().SetColor(colors.RGBToColor(110, 110, 110))
+	m.LabelVisionState.SetHint("实时识别到的当前坐标（每 0.5 秒刷新）")
+	m.LabelVisionState.SetShowHint(true)
+	for _, c := range []lcl.IWinControl{m.BtnVisionPick, m.BtnMoveCalib} {
 		c.SetVisible(false)
 	}
+	m.LabelVisionState.SetVisible(false)
+
+	m.visionStateTimer = lcl.NewTimer(m)
+	m.visionStateTimer.SetInterval(500)
+	m.visionStateTimer.SetOnTimer(func(lcl.IObject) { m.refreshVisionLiveState() })
 
 	m.bindTimer = lcl.NewTimer(m)
 	m.bindTimer.SetInterval(1000)
@@ -67,18 +72,26 @@ func (m *TForm1) updateVisionUI(isMove bool) {
 	}
 	m.BtnVisionPick.SetVisible(isMove)
 	m.BtnMoveCalib.SetVisible(isMove)
-	m.EditVisionText.SetVisible(isMove)
-	m.BtnGlyphSave.SetVisible(isMove)
 	m.BtnGlyphImport.SetVisible(isMove)
+	m.LabelVisionState.SetVisible(isMove)
+	if m.visionStateTimer != nil {
+		if isMove {
+			m.refreshVisionLiveState()
+			m.visionStateTimer.SetEnabled(true)
+		} else {
+			m.visionStateTimer.SetEnabled(false)
+		}
+	}
 	m.ComboRecKey.SetVisible(!isMove)
 	if m.CheckRecordHide != nil {
 		m.CheckRecordHide.SetVisible(!isMove)
 	}
 	if isMove {
-		m.LabelRecKey.SetCaption("当前坐标")
+		m.LabelRecKey.SetVisible(false)
 		m.LabelSeqTip.SetCaption("绑定 / 框选 / 校准都会先倒计时 3 秒")
 	} else {
 		m.LabelRecKey.SetCaption("录制热键")
+		m.LabelRecKey.SetVisible(true)
 		m.LabelSeqTip.SetCaption("取点会倒计时 3 秒，先把鼠标移到目标位置")
 	}
 }
@@ -296,32 +309,10 @@ func (m *TForm1) completeRegionPick(info regionPickInfo) {
 		m.showHint("区域已保存，但没切出字形：把框收窄到只剩坐标数字再试一次", true)
 		return
 	}
-	m.EditVisionText.SetText("")
 	m.hintHoldTill = time.Now().Add(10 * time.Second)
 	cx, cy := ox+rx+w/2, oy+ry+h/2
 	m.openGlyphPrompt(fmt.Sprintf("已切出 %d 个字形：输入游戏里此刻显示的坐标（如 123:456），回车学习", len(segs)), cx, cy)
-	m.showHint(fmt.Sprintf("已切出 %d 个字形：在弹出的置顶小条里输入当前坐标（回车保存）；也可回主窗手动填", len(segs)), false)
-}
-
-// saveGlyphTemplates 主窗「保存字形」：把手输坐标和切出的字形配对；成功后自动进入连续采字
-func (m *TForm1) saveGlyphTemplates() {
-	txt := ""
-	if m.EditVisionText != nil {
-		txt = m.EditVisionText.Text()
-	}
-	ok, errMsg, missing := m.learnGlyphsWithText(txt)
-	if !ok {
-		m.showHint(errMsg, true)
-		return
-	}
-	m.hideGlyphPrompt()
-	if missing == "" {
-		m.stopGlyphHarvest("")
-		m.showNotice("字形已保存：0–9 全部齐了")
-		return
-	}
-	m.startGlyphHarvestIfNeeded()
-	m.showHint("字形已保存，还缺数字："+missing+"（走动后自动采字，也可再框选学习）", false)
+	m.showHint(fmt.Sprintf("已切出 %d 个字形：在弹出的置顶小条里输入游戏当前显示的坐标（回车保存）", len(segs)), false)
 }
 
 // ---------- 移动校准 ----------
@@ -382,7 +373,7 @@ func (m *TForm1) pollCalibJob() {
 	}
 	slogf("移动校准完成：锚点(%.0f,%.0f) 矩阵[%.4f %.4f; %.4f %.4f] 走位按键=%s",
 		m.vision.AnchorX, m.vision.AnchorY, m.vision.Matrix[0], m.vision.Matrix[1], m.vision.Matrix[2], m.vision.Matrix[3], btnName)
-	m.showNotice("移动校准完成（走位按键：" + btnName + "）：现在可以运行走到坐标步骤")
+	m.showNotice("移动校准完成（走位按键：" + btnName + "）：现在可以运行自动走到坐标步骤")
 }
 
 // cancelCalib 取消正在跑的校准任务（如切模式、开始录制、退出）
@@ -406,33 +397,51 @@ func (m *TForm1) cancelCalib() {
 	}
 }
 
-// visionStatusText 底部提示的实时识别状态
+// visionStatusText 走到坐标模式下底部的常驻引导（不截图，识别结果看「实时坐标」行）
 func (m *TForm1) visionStatusText() string {
 	v := m.vision
 	if v.Process == "" && v.Pid == 0 {
-		return "走到坐标：先按「输入方式」行右侧的「绑定窗口」（3 秒后取当前前台窗口）"
+		return "自动走到坐标：先按「输入方式」行右侧的「绑定窗口」（3 秒后取当前前台窗口）"
 	}
 	if !v.regionReady() {
-		return "走到坐标：按「框选坐标位置」圈住坐标数字"
+		return "自动走到坐标：按「框选坐标位置」圈住坐标数字"
 	}
 	if len(v.Glyphs) == 0 {
-		return "走到坐标：框选后填当前坐标，点「保存字形」"
+		return "自动走到坐标：点「导入模板」导入数字模板，或「框选坐标位置」学习"
 	}
-	if time.Since(m.visionPreviewAt) >= 200*time.Millisecond {
-		x, y, text, err := readScreenCoords(v)
-		if err != nil {
-			m.visionPreview = "识别失败：" + err.Error()
-		} else {
-			s := fmt.Sprintf("识别 %s → (%d,%d)", text, x, y)
-			if miss := v.missingDigits(); miss != "" {
-				s += " · 缺数字 " + miss
-			}
-			if !v.Calibrated {
-				s += " · 未校准移动"
-			}
-			m.visionPreview = s
+	return ""
+}
+
+// refreshVisionLiveState 刷新「实时坐标」行（每 500ms）；识别失败只在原因变化时记一条日志
+func (m *TForm1) refreshVisionLiveState() {
+	if m.LabelVisionState == nil || !m.Visible() {
+		return // 窗口不在屏幕（托盘）时不反复截图
+	}
+	text, note := m.visionLiveText()
+	m.LabelVisionState.SetCaption(text)
+	if note != m.lastLiveNote {
+		if note != "" {
+			slogf("实时识别失败：%s", note)
 		}
-		m.visionPreviewAt = time.Now()
+		m.lastLiveNote = note
 	}
-	return "走到坐标：" + m.visionPreview
+}
+
+// visionLiveText 目标行右侧的实时识别：只显示「实时坐标: 123:456」；note 为失败原因（供日志）
+func (m *TForm1) visionLiveText() (text string, note string) {
+	v := m.vision
+	if (v.Process == "" && v.Pid == 0) || !v.regionReady() {
+		return "实时坐标: —", ""
+	}
+	if m.run.state() != stateStopped || m.recording || m.calib != nil {
+		return "实时坐标: —", ""
+	}
+	_, _, raw, err := readScreenCoords(v)
+	if err != nil {
+		return "实时坐标: —", err.Error()
+	}
+	if raw == "" {
+		return "实时坐标: —", ""
+	}
+	return "实时坐标: " + raw, ""
 }

@@ -339,7 +339,7 @@ func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
 	if st.MoveTimeoutSec > 0 {
 		timeoutText = fmt.Sprintf("%ds", st.MoveTimeoutSec)
 	}
-	slogf("走到坐标：当前 (%d,%d) → 目标 (%d,%d)，误差±%d，超时=%s", curX, curY, st.X, st.Y, tol, timeoutText)
+	slogf("自动走到坐标：当前 (%d,%d) → 目标 (%d,%d)，误差±%d，超时=%s", curX, curY, st.X, st.Y, tol, timeoutText)
 	startAt := time.Now()
 	timeout := time.Duration(st.MoveTimeoutSec) * time.Second
 	stuck := 0
@@ -369,7 +369,7 @@ func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
 				return false
 			}
 			if abs32(st.X-nx) <= tol32 && abs32(st.Y-ny) <= tol32 {
-				slogf("走到坐标完成：已到达 (%d,%d)", st.X, st.Y)
+				slogf("自动走到坐标完成：已到达 (%d,%d)", st.X, st.Y)
 				r.setMoveInfo(fmt.Sprintf("已到达 (%d,%d)", st.X, st.Y))
 				r.clickCnt.Add(1)
 				return true
@@ -409,7 +409,7 @@ func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
 			return false
 		}
 		if !messageModeCanRun() && !foregroundIsWindow(hwnd) {
-			r.moveFail("游戏不在前台，走到坐标中止（避免把点击发给别的窗口）")
+			r.moveFail("游戏不在前台，自动走到坐标中止（避免把点击发给别的窗口）")
 			return false
 		}
 		cw, ch, ok := clientSize(hwnd)
@@ -512,7 +512,7 @@ func (r *runner) moveCoordsSettled(stop <-chan struct{}, v visionConfig, attempt
 	if lastErr == "" {
 		lastErr = "读不到当前坐标"
 	}
-	r.moveFail("走到坐标失败：" + lastErr)
+	r.moveFail("自动走到坐标失败：" + lastErr)
 	return 0, 0, false
 }
 
