@@ -69,13 +69,15 @@ var (
 	keyboardHookHandle uintptr
 
 	mouseHookCallback = syscall.NewCallback(func(nCode, wParam, lParam uintptr) uintptr {
-		if int32(nCode) >= 0 && isMouseRecordMessage(uint32(wParam)) {
-			if r := currentRecorder(); r != nil && lParam != 0 {
-				// 用 RtlMoveMemory 把系统结构体拷进 Go 变量，避免 uintptr 直接转指针
-				var ev msllHook
-				copyHookStruct(uintptr(unsafe.Pointer(&ev)), lParam, unsafe.Sizeof(ev))
-				if ev.flags&llmhfInjected == 0 {
+		if int32(nCode) >= 0 && isMouseRecordMessage(uint32(wParam)) && lParam != 0 {
+			// 用 RtlMoveMemory 把系统结构体拷进 Go 变量，避免 uintptr 直接转指针
+			var ev msllHook
+			copyHookStruct(uintptr(unsafe.Pointer(&ev)), lParam, unsafe.Sizeof(ev))
+			if ev.flags&llmhfInjected == 0 {
+				if r := currentRecorder(); r != nil {
 					r.handleHookMessage(uint32(wParam), &ev)
+				} else if p := currentRegionPicker(); p != nil {
+					p.handleMouseHook(uint32(wParam), &ev)
 				}
 			}
 		}

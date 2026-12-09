@@ -33,19 +33,24 @@ type appConfig struct {
 	LockY          int32  `json:"lockY"`
 	CloseToTray    bool   `json:"closeToTray"` // 点击窗口 X 时隐藏到托盘；否则退出
 
-	Sequence seqConfig `json:"sequence"` // 脚本（序列）模式
+	InputMode        string       `json:"inputMode"`        // real=真实注入 / message=窗口消息
+	RecordHideWindow bool         `json:"recordHideWindow"` // 录制时是否把窗口最小化隐藏
+	Sequence         seqConfig    `json:"sequence"`         // 脚本（序列）模式
+	Vision           visionConfig `json:"vision"`           // 识图走到坐标的绑定窗口 / 坐标区 / 字形 / 校准
 }
 
 func defaultConfig() appConfig {
 	return appConfig{
-		Rate:           defaultRate,
-		Button:         buttonName(btnLeft),
-		Hotkey:         hotkeyOptions[defaultHotkeyIndex].name,
-		RecordHotkey:   hotkeyOptions[defaultRecordHotkeyIndex].name,
-		Mode:           modeSingle,
-		DoubleGap:      defaultDoubleGap,
-		DoubleInterval: defaultDoubleInterval,
-		Sequence:       defaultSeqConfig(),
+		Rate:             defaultRate,
+		Button:           buttonName(btnLeft),
+		Hotkey:           hotkeyOptions[defaultHotkeyIndex].name,
+		RecordHotkey:     hotkeyOptions[defaultRecordHotkeyIndex].name,
+		Mode:             modeSingle,
+		DoubleGap:        defaultDoubleGap,
+		DoubleInterval:   defaultDoubleInterval,
+		InputMode:        inputModeReal,
+		RecordHideWindow: true,
+		Sequence:         defaultSeqConfig(),
 	}
 }
 
@@ -142,6 +147,10 @@ func (c appConfig) normalized() appConfig {
 		c.LockX, c.LockY = 0, 0
 	}
 	c.Sequence = c.Sequence.normalized()
+	c.Vision = c.Vision.normalized()
+	if c.InputMode != inputModeMessage {
+		c.InputMode = inputModeReal
+	}
 	return c
 }
 

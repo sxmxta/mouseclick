@@ -351,10 +351,10 @@ func isExtendedVK(vk uint32) bool {
 	return false
 }
 
-func keyDown(vk uint32) {
-	sendKeyEvent(vk, false)
+func keyDown(vk uint32) bool {
+	return sendKeyEvent(vk, false)
 }
 
-func keyUp(vk uint32) {
-	sendKeyEvent(vk, true)
+func keyUp(vk uint32) bool {
+	return sendKeyEvent(vk, true)
 }

@@ -89,6 +89,7 @@ func (m *TForm1) releaseRuntime() {
 		return
 	}
 	m.runtimeReleased = true
+	m.cancelCalib()
 	m.cfg.flush()
 	m.engine.stop()
 	m.run.stop()

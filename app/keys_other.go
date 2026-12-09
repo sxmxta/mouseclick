@@ -3,9 +3,9 @@
 package app
 
 // 非 Windows 平台不注入键盘，也不录制键盘，保留接口便于跨平台编译
-func keyDown(vk uint32) {}
+func keyDown(vk uint32) bool { return false }
 
-func keyUp(vk uint32) {}
+func keyUp(vk uint32) bool { return false }
 
 func parseKeyCombo(s string) (mods []uint32, vk uint32, ok bool) {
 	return nil, 0, false

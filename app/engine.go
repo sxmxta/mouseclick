@@ -29,6 +29,10 @@ const (
 	minHold  = 5 * time.Millisecond   // 按键最短保持
 	maxHold  = 25 * time.Millisecond  // 按键最长保持
 
+	// 瞬移光标后先等一小会儿再按下：部分游戏要等鼠标移动消息更新悬停目标，
+	// 否则瞬移后紧跟着的点击可能被当成点空地（游戏只认按下事件，加长按住没用）
+	cursorSettleDelay = 30 * time.Millisecond
+
 	minDoubleGap      = 30   // 双击间隔下限，毫秒
 	maxDoubleGap      = 300  // 双击间隔上限，毫秒
 	minDoubleInterval = 20   // 双击组间隔下限，毫秒
@@ -224,8 +228,17 @@ func (c *clicker) loop(stop, done chan struct{}) {
 // clickOnce 完成一次按下/保持/抬起；被暂停时先抬键再返回 false
 func (c *clicker) clickOnce(stop <-chan struct{}) bool {
 	btn := clickButton(c.button.Load())
+	x, y := c.fixedX.Load(), c.fixedY.Load()
 	if c.fixed.Load() {
-		setCursorPos(c.fixedX.Load(), c.fixedY.Load())
+		pointerMoveTo(x, y)
+		if !sleepFor(stop, cursorSettleDelay) {
+			return false
+		}
+	} else {
+		x, y = cursorPos()
+		if inputRouteCurrent() == routeMessage {
+			pointerMoveTo(x, y)
+		}
 	}
 
 	iv := time.Duration(c.interv.Load())
@@ -237,12 +250,12 @@ func (c *clicker) clickOnce(stop <-chan struct{}) bool {
 		hold = minHold
 	}
 
-	mouseDown(btn)
+	pointerDownAt(btn, x, y)
 	if !sleepFor(stop, hold) {
-		mouseUp(btn)
+		pointerUpAt(btn, x, y)
 		return false
 	}
-	mouseUp(btn)
+	pointerUpAt(btn, x, y)
 	c.clickCount.Add(1)
 	return true
 }

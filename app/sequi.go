@@ -18,8 +18,7 @@ const (
 	seqContentLeft        = 16
 	seqContentWidth       = 368
 	seqPanelTop           = 112
-	seqPanelHeightCompact = 560 // 非拖拽：不显示终点行
-	seqPanelHeightFull    = 592 // 拖拽：多一行终点
+	seqPanelHeightCompact = 600 // 基准高度：无工具行、无终点行、无校验行
 	seqLabelWidth         = 72
 	seqCtrlX              = 92
 	seqLabel2X            = 232
@@ -35,9 +34,10 @@ const (
 	actDragIndex
 	actWheelIndex
 	actKeyIndex
+	actMoveIndex
 )
 
-var seqActionNames = []string{"点击", "长按", "拖拽", "滚轮", "按键"}
+var seqActionNames = []string{"点击", "长按", "拖拽", "滚轮", "按键", "走到坐标"}
 
 // initSequenceUI 创建脚本模式所需的全部控件。这些控件不在 Designer 布局里，
 // 只在脚本模式显示，不影响现有的单击/双击界面。
@@ -64,6 +64,7 @@ func (m *TForm1) initSequenceUI() {
 	m.LinkGitHub.SetLeft(seqContentLeft)
 	m.LinkGitHub.SetWidth(seqContentWidth)
 	m.LinkGitHub.SetAlignment(types.TaRightJustify)
+	m.initRouteCommonUI()
 
 	// 三个模式用两个字的短标签，与上方「鼠标按键」单选行同列对齐
 	m.RadioSingle.SetCaption("连点")
@@ -106,6 +107,17 @@ func (m *TForm1) initSequenceUI() {
 	m.LabelStepHead = m.seqHead(p, "① 步骤列表", 4)
 	m.LabelActHead = m.seqHead(p, "② 动作设置", 192)
 	m.LabelRunHead = m.seqHead(p, "③ 运行设置", 374)
+	m.LabelRunHead.SetWidth(140)
+	m.BtnImportCfg = m.seqButton(p, "导入", 168, 378, 56, 24, func(lcl.IObject) { m.importScriptConfig() })
+	m.BtnImportCfg.SetHint("从 JSON 文件导入完整脚本配置（步骤 + 运行设置 + 识图/校准）")
+	m.BtnImportCfg.SetShowHint(true)
+	m.BtnExportCfg = m.seqButton(p, "导出", 230, 378, 56, 24, func(lcl.IObject) { m.exportScriptConfig() })
+	m.BtnExportCfg.SetHint("把完整脚本配置导出成 JSON 文件")
+	m.BtnExportCfg.SetShowHint(true)
+	m.BtnShowLog = m.seqButton(p, "执行日志", 292, 378, 92, 24, func(lcl.IObject) { m.toggleLogPanel() })
+	m.BtnShowLog.SetHint("打开 / 关闭主窗右侧的执行日志面板")
+	m.BtnShowLog.SetShowHint(true)
+	m.initLogPanel()
 
 	lb := lcl.NewListBox(m)
 	lb.SetLeft(seqContentLeft)
@@ -115,13 +127,25 @@ func (m *TForm1) initSequenceUI() {
 	lb.SetColor(colors.RGBToColor(255, 255, 255))
 	lb.SetParent(p)
 	lb.SetOnClick(func(lcl.IObject) { m.loadStepFromList() })
+	// 运行时用代码改选中行（高亮当前步骤），不能让它触发 OnClick 改写编辑中的字段
+	lb.SetClickOnSelChange(false)
+	// 多选：Ctrl 点选、Shift 连选，供批量删除 / 整块上下移动
+	lb.SetMultiSelect(true)
+	lb.SetExtendedSelect(true)
 	m.ListSteps = lb
 
-	m.BtnStepAdd = m.seqButton(p, "新增步骤", 16, 152, 88, 28, func(lcl.IObject) { m.addStep() })
-	m.BtnStepApply = m.seqButton(p, "保存本步", 116, 152, 88, 28, func(lcl.IObject) { m.applyStep() })
-	m.BtnStepDel = m.seqButton(p, "删除", 216, 152, 56, 28, func(lcl.IObject) { m.deleteStep() })
-	m.BtnStepUp = m.seqButton(p, "↑", 284, 152, 44, 28, func(lcl.IObject) { m.moveStep(-1) })
-	m.BtnStepDown = m.seqButton(p, "↓", 340, 152, 44, 28, func(lcl.IObject) { m.moveStep(1) })
+	m.BtnStepAdd = m.seqButton(p, "新增步骤", 16, 152, 76, 28, func(lcl.IObject) { m.addStep() })
+	m.BtnStepApply = m.seqButton(p, "保存本步", 100, 152, 76, 28, func(lcl.IObject) { m.applyStep() })
+	m.BtnStepDel = m.seqButton(p, "删除", 184, 152, 52, 28, func(lcl.IObject) { m.deleteStep() })
+	m.BtnStepUp = m.seqButton(p, "↑", 244, 152, 40, 28, func(lcl.IObject) { m.moveStep(-1) })
+	m.BtnStepDown = m.seqButton(p, "↓", 292, 152, 40, 28, func(lcl.IObject) { m.moveStep(1) })
+	m.BtnStepClear = m.seqButton(p, "清空", 340, 152, 44, 28, func(lcl.IObject) { m.clearSteps() })
+	m.BtnStepUp.SetHint("选中多行时整块上移")
+	m.BtnStepUp.SetShowHint(true)
+	m.BtnStepDown.SetHint("选中多行时整块下移")
+	m.BtnStepDown.SetShowHint(true)
+	m.BtnStepClear.SetHint("清空全部步骤（会二次确认）")
+	m.BtnStepClear.SetShowHint(true)
 	m.BtnRecord = m.seqButton(p, "● 录制", seqCtrl2X, 1, seqCtrl2Width, 22, func(lcl.IObject) { m.toggleRecord() })
 
 	m.seqLabel(p, "动作", seqContentLeft, 226, seqLabelWidth)
@@ -137,7 +161,7 @@ func (m *TForm1) initSequenceUI() {
 	m.EditX = m.seqEdit(p, "", 92, 274, 72)
 	m.LabelPosY1 = m.seqLabel(p, "Y", 168, 282, 16)
 	m.EditY = m.seqEdit(p, "", 184, 274, 72)
-	m.BtnPickFrom = m.seqButton(p, "取点", seqCtrl2X, 272, seqCtrl2Width, 28, func(lcl.IObject) { m.pickCursor(0) })
+	m.BtnPickFrom = m.seqButton(p, "取点", seqCtrl2X, 272, seqCtrl2Width, 28, func(lcl.IObject) { m.onPickFrom() })
 
 	// 键盘步骤的按键输入：和位置行共用一块区域，按动作类型显隐
 	m.LabelKeyCap = m.seqLabel(p, "键", seqContentLeft, 282, 60)
@@ -192,20 +216,38 @@ func (m *TForm1) initSequenceUI() {
 	m.LabelDelayTip = m.seqLabel(p, "秒 · 0 为立即开始", 158, 474, 226)
 	m.LabelDelayTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
 
-	m.LabelRecKey = m.seqLabel(p, "录制热键", seqContentLeft, 506, seqLabelWidth)
+	m.initRouteSeqUI(p)
+	m.LabelRecKey = m.seqLabel(p, "录制热键", seqContentLeft, 538, seqLabelWidth)
 	recNames := make([]string, 0, len(hotkeyOptions))
 	for _, opt := range hotkeyOptions {
 		recNames = append(recNames, opt.name)
 	}
-	m.ComboRecKey = m.seqCombo(p, recNames, defaultRecordHotkeyIndex, seqCtrlX, 498, 120, func(lcl.IObject) { m.onRecordHotkeyChanged() })
-	m.LabelRecTip = m.seqLabel(p, "随时开始 / 停止录制", 220, 506, 164)
-	m.LabelRecTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
+	m.ComboRecKey = m.seqCombo(p, recNames, defaultRecordHotkeyIndex, seqCtrlX, 530, 120, func(lcl.IObject) { m.onRecordHotkeyChanged() })
+	m.ComboRecKey.SetHint("随时按录制热键开始 / 停止录制")
+	m.ComboRecKey.SetShowHint(true)
+
+	m.CheckRecordHide = lcl.NewCheckBox(m)
+	m.CheckRecordHide.SetCaption("录制时隐藏窗口")
+	m.CheckRecordHide.SetLeft(220)
+	m.CheckRecordHide.SetTop(532)
+	m.CheckRecordHide.SetWidth(160)
+	m.CheckRecordHide.SetHeight(22)
+	m.CheckRecordHide.SetParent(p)
+	m.CheckRecordHide.SetHint("勾选时录制倒计时结束自动最小化窗口；不勾选则保持窗口可见")
+	m.CheckRecordHide.SetShowHint(true)
+	m.CheckRecordHide.SetOnClick(func(lcl.IObject) {
+		if m.loadingConfig {
+			return
+		}
+		hide := m.CheckRecordHide.Checked()
+		m.cfg.update(func(c *appConfig) { c.RecordHideWindow = hide })
+	})
 
 	for _, l := range []lcl.ILabel{m.LabelBtn, m.LabelRepeat, m.LabelLoopCnt, m.LabelMaxClick} {
 		l.SetAlignment(types.TaRightJustify)
 	}
 
-	m.LabelSeqTip = m.seqLabel(p, "取点会倒计时 3 秒，先把鼠标移到目标位置", seqContentLeft, 534, seqContentWidth)
+	m.LabelSeqTip = m.seqLabel(p, "取点会倒计时 3 秒，先把鼠标移到目标位置", seqContentLeft, 574, seqContentWidth)
 	m.LabelSeqTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
 
 	m.pickTimer = lcl.NewTimer(m)
@@ -217,6 +259,9 @@ func (m *TForm1) initSequenceUI() {
 	m.recTimer.SetInterval(1000)
 	m.recTimer.SetEnabled(false)
 	m.recTimer.SetOnTimer(func(lcl.IObject) { m.onRecTick() })
+
+	m.initVisionUI(p)
+	m.initVerifyUI(p)
 
 	m.ComboAct.SetOnChange(func(lcl.IObject) { m.updateActionUI() })
 	m.ComboBtn.SetOnChange(func(lcl.IObject) { m.persistSequence() })
@@ -317,48 +362,60 @@ func (m *TForm1) updateLoopUI() {
 	m.EditLoopCnt.SetEnabled(m.ComboLoop.ItemIndex() == 1)
 }
 
-// updateActionUI 动作变了就改标签、说明和显隐：滚轮 / 按键不要鼠标按键，非拖拽不要终点
+// updateActionUI 动作变了就改标签、说明和显隐：滚轮 / 按键不要鼠标按键，
+// 走到坐标换成绑定 / 框选 / 校准按钮，非拖拽不要终点
 func (m *TForm1) updateActionUI() {
 	if m.ComboAct == nil {
 		return
 	}
 	idx := m.ComboAct.ItemIndex()
 	isKey := idx == actKeyIndex
+	isMove := idx == actMoveIndex
 	var desc, paramCap, paramTip, posCap string
 	posCap = "位置"
-	switch idx {
-	case actHoldIndex:
-		desc = "长按：按住不放，保持指定毫秒后松开；留空 = 当前光标"
-		paramCap = "长按"
-		paramTip = "毫秒"
-		m.BtnPickFrom.SetCaption("取点")
-	case actDragIndex:
-		desc = "拖拽：在起点按下不放，移到终点后再松开"
-		paramCap = "步数"
-		paramTip = "分几次移动（2–60，越大越慢）"
-		posCap = "起点"
-		m.BtnPickFrom.SetCaption("取起点")
-	case actWheelIndex:
-		desc = "滚轮：在坐标处滚动，不需要选按键；留空 = 当前光标"
-		paramCap = "档数"
-		paramTip = "正数向上，负数向下"
-		m.BtnPickFrom.SetCaption("取点")
-	case actKeyIndex:
-		desc = "按键：按一次指定键，支持 Ctrl+C、Shift+F5 这类组合键"
-		paramCap = "按住"
-		paramTip = "毫秒（默认 30）"
-	default:
-		desc = "点击：在坐标处按一次（默认 30ms）；留空 = 当前光标"
-		paramCap = "按住"
-		paramTip = "毫秒（默认 30）"
-		m.BtnPickFrom.SetCaption("取点")
+	if isMove {
+		desc = "走到坐标：识图后点地面移动；先绑定窗口并框选学习、校准移动"
+		posCap = "目标"
+		paramCap = "误差"
+		paramTip = "坐标单位（1–99）"
+	} else {
+		switch idx {
+		case actHoldIndex:
+			desc = "长按：按住不放，保持指定毫秒后松开；留空 = 当前光标"
+			paramCap = "长按"
+			paramTip = "毫秒"
+			m.BtnPickFrom.SetCaption("取点")
+		case actDragIndex:
+			desc = "拖拽：在起点按下不放，移到终点后再松开"
+			paramCap = "步数"
+			paramTip = "分几次移动（2–60，越大越慢）"
+			posCap = "起点"
+			m.BtnPickFrom.SetCaption("取起点")
+		case actWheelIndex:
+			desc = "滚轮：在坐标处滚动，不需要选按键；留空 = 当前光标"
+			paramCap = "档数"
+			paramTip = "正数向上，负数向下"
+			m.BtnPickFrom.SetCaption("取点")
+		case actKeyIndex:
+			desc = "按键：按一次指定键，支持 Ctrl+C、Shift+F5 这类组合键"
+			paramCap = "按住"
+			paramTip = "毫秒（默认 30）"
+		default:
+			desc = "点击：在坐标处按一次（默认 30ms）；留空 = 当前光标"
+			paramCap = "按住"
+			paramTip = "毫秒（默认 30）"
+			m.BtnPickFrom.SetCaption("取点")
+		}
 	}
 	m.LabelActDesc.SetCaption(desc)
 	m.LabelPosStart.SetCaption(posCap)
 	m.LabelParam.SetCaption(paramCap)
 	m.LabelParamTip.SetCaption(paramTip)
+	if isMove {
+		m.BtnPickFrom.SetCaption("绑定窗口")
+	}
 
-	showBtn := idx != actWheelIndex && !isKey
+	showBtn := !isMove && idx != actWheelIndex && !isKey
 	m.LabelBtn.SetVisible(showBtn)
 	m.ComboBtn.SetVisible(showBtn)
 
@@ -372,12 +429,41 @@ func (m *TForm1) updateActionUI() {
 	m.LabelKeyCap.SetVisible(isKey)
 	m.ComboKey.SetVisible(isKey)
 	m.LabelKeyTip.SetVisible(isKey)
+	m.LabelParamTip.SetVisible(!isMove)
+	// 走到坐标用「超时秒」（0=不限），其它动作是「重复」
+	if isMove {
+		m.LabelRepeat.SetCaption("超时秒")
+	} else {
+		m.LabelRepeat.SetCaption("重复")
+	}
+	m.LabelRepeat.SetVisible(true)
+	m.EditRepeat.SetVisible(true)
+
+	m.updateVisionUI(isMove)
+	m.updateVerifyUI(isMove)
 
 	m.layoutSeqFields()
 	m.layoutSeqWindow()
 }
 
-// layoutSeqFields 按是否需要终点行，把下面的行整体下移一行（32px）
+// seqVerifyRowVisible 「走到坐标」以外的动作都有一行“生效校验”设置
+func (m *TForm1) seqVerifyRowVisible() bool {
+	return m.ComboAct != nil && m.ComboAct.ItemIndex() != actMoveIndex
+}
+
+// seqPanelHeight 面板高度 = 基准 + 工具行 + 终点行 + 校验行
+func (m *TForm1) seqPanelHeight() int32 {
+	h := int32(seqPanelHeightCompact) + 32 // ③ 标题行的导入/导出/日志按钮
+	if m.seqWithEnd() {
+		h += 32
+	}
+	if m.seqVerifyRowVisible() {
+		h += 32
+	}
+	return h
+}
+
+// layoutSeqFields 按是否需要终点行 / 校验行，把下面的行整体下移
 func (m *TForm1) layoutSeqFields() {
 	withEnd := m.seqWithEnd()
 	m.LabelPosEnd.SetVisible(withEnd)
@@ -391,6 +477,17 @@ func (m *TForm1) layoutSeqFields() {
 	if withEnd {
 		shift = 32
 	}
+	var vshift int32
+	if m.seqVerifyRowVisible() {
+		vshift = 32
+	}
+
+	// 生效校验行占 378 这一行（仅非走到坐标动作显示）
+	m.CheckVerify.SetTop(374 + shift)
+	m.BtnVerifyPick.SetTop(372 + shift)
+	m.LabelVerifyRetry.SetTop(380 + shift)
+	m.EditVerifyRetry.SetTop(372 + shift)
+	m.LabelVerifyInfo.SetTop(380 + shift)
 
 	m.LabelParam.SetTop(314 + shift)
 	m.EditParam.SetTop(306 + shift)
@@ -402,45 +499,53 @@ func (m *TForm1) layoutSeqFields() {
 	m.LabelRepeat.SetTop(346 + shift)
 	m.EditRepeat.SetTop(338 + shift)
 
-	m.LabelRunHead.SetTop(378 + shift)
-	m.LabelLoop.SetTop(410 + shift)
-	m.ComboLoop.SetTop(402 + shift)
-	m.LabelLoopCnt.SetTop(410 + shift)
-	m.EditLoopCnt.SetTop(402 + shift)
+	// 导入 / 导出 / 执行日志工具行
+	toolTop := 378 + shift + vshift
+	m.BtnImportCfg.SetTop(toolTop)
+	m.BtnExportCfg.SetTop(toolTop)
+	m.BtnShowLog.SetTop(toolTop)
 
-	m.LabelMaxDur.SetTop(442 + shift)
-	m.EditMaxDur.SetTop(434 + shift)
-	m.LabelMaxSec.SetTop(442 + shift)
-	m.LabelMaxClick.SetTop(442 + shift)
-	m.EditMaxClick.SetTop(434 + shift)
+	m.LabelRunHead.SetTop(410 + shift + vshift)
+	m.LabelLoop.SetTop(442 + shift + vshift)
+	m.ComboLoop.SetTop(434 + shift + vshift)
+	m.LabelLoopCnt.SetTop(442 + shift + vshift)
+	m.EditLoopCnt.SetTop(434 + shift + vshift)
 
-	m.LabelDelay.SetTop(474 + shift)
-	m.EditDelay.SetTop(466 + shift)
-	m.LabelDelayTip.SetTop(474 + shift)
+	m.LabelMaxDur.SetTop(474 + shift + vshift)
+	m.EditMaxDur.SetTop(466 + shift + vshift)
+	m.LabelMaxSec.SetTop(474 + shift + vshift)
+	m.LabelMaxClick.SetTop(474 + shift + vshift)
+	m.EditMaxClick.SetTop(466 + shift + vshift)
 
-	m.LabelRecKey.SetTop(506 + shift)
-	m.ComboRecKey.SetTop(498 + shift)
-	m.LabelRecTip.SetTop(506 + shift)
+	m.LabelDelay.SetTop(506 + shift + vshift)
+	m.EditDelay.SetTop(498 + shift + vshift)
+	m.LabelDelayTip.SetTop(506 + shift + vshift)
 
-	m.LabelSeqTip.SetTop(534 + shift)
+	m.LabelRouteSeq.SetTop(538 + shift + vshift)
+	m.ComboRouteSeq.SetTop(530 + shift + vshift)
+	m.BtnRouteBind.SetTop(530 + shift + vshift)
+	m.LabelRouteTip.SetTop(538 + shift + vshift)
 
-	if withEnd {
-		m.PanelSeq.SetHeight(seqPanelHeightFull)
-	} else {
-		m.PanelSeq.SetHeight(seqPanelHeightCompact)
-	}
+	m.LabelRecKey.SetTop(570 + shift + vshift)
+	m.ComboRecKey.SetTop(562 + shift + vshift)
+	m.CheckRecordHide.SetTop(564 + shift + vshift)
+	// 走到坐标时这一行换成「当前坐标 + 保存字形」，跟着录制热键行一起移动
+	m.EditVisionText.SetTop(562 + shift + vshift)
+	m.BtnGlyphSave.SetTop(562 + shift + vshift)
+
+	m.LabelSeqTip.SetTop(606 + shift + vshift)
+
+	m.PanelSeq.SetHeight(m.seqPanelHeight())
 }
 
 // layoutSeqWindow 面板高度变化后，下面的按钮、提示和窗口一起贴合
 func (m *TForm1) layoutSeqWindow() {
-	h := int32(seqPanelHeightCompact)
-	if m.seqWithEnd() {
-		h = seqPanelHeightFull
-	}
+	h := m.seqPanelHeight()
 	btnTop := int32(seqPanelTop) + h + 12
 	m.ButtonToggle.SetTop(btnTop)
 	m.LabelHint.SetTop(btnTop + 58)
 	m.SetHeight(btnTop + 58 + 64)
+	m.syncLogPanel()
 }
 
 // showSeqMode 进入/离开脚本模式时统一切换面板与模式说明
@@ -487,6 +592,7 @@ func (m *TForm1) reloadStepList() {
 	if m.ListSteps == nil {
 		return
 	}
+	m.lastRunStep = 0
 	lb := m.ListSteps.Items()
 	lb.BeginUpdate()
 	lb.Clear()
@@ -513,6 +619,34 @@ func (m *TForm1) reloadStepList() {
 	}
 }
 
+// highlightRunningStep 脚本运行时把当前正在执行的步骤在列表里选中高亮（与点选行同一效果），
+// 停止后把选中状态还原到正在编辑的步骤
+func (m *TForm1) highlightRunningStep(state runState) {
+	if m.ListSteps == nil {
+		return
+	}
+	if state == stateRunning {
+		step, total, _, _ := m.run.progress()
+		if step < 1 || step > total || step == m.lastRunStep {
+			return
+		}
+		m.lastRunStep = step
+		m.ListSteps.ClearSelection()
+		m.ListSteps.SetItemIndex(step - 1)
+		m.ListSteps.MakeCurrentVisible()
+		return
+	}
+	if m.lastRunStep == 0 {
+		return
+	}
+	m.lastRunStep = 0
+	if m.editingStep >= 0 && m.editingStep < int32(len(m.seq)) {
+		m.ListSteps.ClearSelection()
+		m.ListSteps.SetItemIndex(m.editingStep)
+		m.ListSteps.MakeCurrentVisible()
+	}
+}
+
 func (m *TForm1) writeStepFields(st seqStep) {
 	prev := m.loadingConfig
 	m.loadingConfig = true
@@ -526,6 +660,8 @@ func (m *TForm1) writeStepFields(st seqStep) {
 	case actKey:
 		m.ComboAct.SetItemIndex(actKeyIndex)
 		m.ComboKey.SetText(st.Key)
+	case actMove:
+		m.ComboAct.SetItemIndex(actMoveIndex)
 	default:
 		m.ComboAct.SetItemIndex(actClickIndex)
 	}
@@ -543,7 +679,15 @@ func (m *TForm1) writeStepFields(st seqStep) {
 	m.EditY2.SetText(coordText(st.Y2))
 	m.EditParam.SetText(strconv.Itoa(st.Param))
 	m.EditGap.SetText(strconv.Itoa(st.DelayMs))
-	m.EditRepeat.SetText(strconv.Itoa(st.Repeat))
+	if st.Action == actMove {
+		m.EditRepeat.SetText(strconv.Itoa(st.MoveTimeoutSec))
+	} else {
+		m.EditRepeat.SetText(strconv.Itoa(st.Repeat))
+	}
+	m.CheckVerify.SetChecked(st.Verify)
+	m.EditVerifyRetry.SetText(strconv.Itoa(st.VerifyRetry))
+	m.verifyBufX, m.verifyBufY, m.verifyBufW, m.verifyBufH = st.VerifyX, st.VerifyY, st.VerifyW, st.VerifyH
+	m.updateVerifyInfo()
 	m.loadingConfig = prev
 	m.updateActionUI()
 }
@@ -568,6 +712,8 @@ func (m *TForm1) readStepFields() seqStep {
 		st.Action = actWheel
 	case actKeyIndex:
 		st.Action = actKey
+	case actMoveIndex:
+		st.Action = actMove
 	default:
 		st.Action = actClick
 	}
@@ -594,7 +740,37 @@ func (m *TForm1) readStepFields() seqStep {
 		st.X, st.Y, st.X2, st.Y2 = -1, -1, -1, -1
 		st.Button = "left"
 	}
+	if st.Action == actMove {
+		// 走到坐标：Param 是到达误差；EditRepeat 这一格当「超时秒」用（0=不限）
+		st.Param = parseEditInt(m.EditParam, moveTolDefault)
+		st.MoveTimeoutSec = parseEditInt(m.EditRepeat, 0)
+		st.Verify = false
+	} else {
+		st.Verify = m.CheckVerify.Checked()
+		st.VerifyRetry = parseEditInt(m.EditVerifyRetry, 1)
+	}
+	st.VerifyX, st.VerifyY, st.VerifyW, st.VerifyH = m.verifyBufX, m.verifyBufY, m.verifyBufW, m.verifyBufH
 	return st.normalized()
+}
+
+// selectedSteps 列表里选中的行（升序）；一个没选时退回最后点选的那行
+func (m *TForm1) selectedSteps() []int {
+	var out []int
+	if m.ListSteps == nil {
+		return out
+	}
+	n := int(m.ListSteps.Count())
+	for i := 0; i < n && i < len(m.seq); i++ {
+		if m.ListSteps.Selected(int32(i)) {
+			out = append(out, i)
+		}
+	}
+	if len(out) == 0 && m.editingStep >= 0 && int(m.editingStep) < len(m.seq) &&
+		m.ListSteps.ItemIndex() == m.editingStep {
+		// 列表当前项还停在编辑行上（没被点空白清掉）时，按单行处理
+		out = append(out, int(m.editingStep))
+	}
+	return out
 }
 
 func (m *TForm1) addStep() {
@@ -603,15 +779,33 @@ func (m *TForm1) addStep() {
 		m.setSeqTip("拖拽步骤需要起点和终点坐标（可点“取起点/取终点”）", true)
 		return
 	}
+	if st.Action == actMove && !st.hasPos() {
+		m.setSeqTip("走到坐标需要目标 X/Y（0–32767，可先绑定窗口并校准移动）", true)
+		return
+	}
+	if st.Action != actMove && m.CheckVerify.Checked() && (m.verifyBufW < 4 || m.verifyBufH < 4) {
+		m.setSeqTip("勾选了生效校验但还没框选校验区：点「框选校验区」圈出会变化的区域", true)
+		return
+	}
 	if st.Action == actKey && !keyComboValid(st.Key) {
 		m.setSeqTip("按键写法无法识别，可填 A、F5、Ctrl+C、Num+ 这类名称", true)
 		return
 	}
-	m.seq = append(m.seq, st)
-	m.editingStep = int32(len(m.seq) - 1)
+	// 插入到“最后一个选中行”的后面；没有选中就追加到末尾
+	after := -1
+	if m.editingStep >= 0 && int(m.editingStep) < len(m.seq) {
+		after = int(m.editingStep)
+	}
+	at := 0
+	m.seq, at = insertStepAfter(m.seq, st, after)
+	m.editingStep = int32(at)
 	m.reloadStepList()
 	m.persistSequence()
-	m.setSeqTip("已添加步骤", false)
+	if at == len(m.seq)-1 {
+		m.setSeqTip("已添加步骤（列表末尾）", false)
+	} else {
+		m.setSeqTip(fmt.Sprintf("已在第 %d 步之后插入新步骤", at), false)
+	}
 }
 
 func (m *TForm1) applyStep() {
@@ -622,6 +816,14 @@ func (m *TForm1) applyStep() {
 	}
 	if st.Action == actDrag && (!st.hasPos() || !st.hasEnd()) {
 		m.setSeqTip("拖拽步骤需要起点和终点坐标", true)
+		return
+	}
+	if st.Action == actMove && !st.hasPos() {
+		m.setSeqTip("走到坐标需要目标 X/Y（0–32767）", true)
+		return
+	}
+	if st.Action != actMove && m.CheckVerify.Checked() && (m.verifyBufW < 4 || m.verifyBufH < 4) {
+		m.setSeqTip("勾选了生效校验但还没框选校验区：点「框选校验区」圈出会变化的区域", true)
 		return
 	}
 	if st.Action == actKey && !keyComboValid(st.Key) {
@@ -635,34 +837,71 @@ func (m *TForm1) applyStep() {
 }
 
 func (m *TForm1) deleteStep() {
-	if m.editingStep < 0 || m.editingStep >= int32(len(m.seq)) {
-		m.setSeqTip("请先在列表里选一行", true)
+	idx := m.selectedSteps()
+	if len(idx) == 0 {
+		m.setSeqTip("请先在列表里选一行（Ctrl/Shift 可多选）", true)
 		return
 	}
-	idx := m.editingStep
-	m.seq = append(m.seq[:idx], m.seq[idx+1:]...)
-	if m.editingStep >= int32(len(m.seq)) {
-		m.editingStep = int32(len(m.seq) - 1)
+	minIdx := idx[0]
+	m.seq = deleteStepsAt(m.seq, idx)
+	next := minIdx - 1
+	if next < 0 {
+		next = 0
 	}
+	if next >= len(m.seq) {
+		next = len(m.seq) - 1
+	}
+	if len(m.seq) == 0 {
+		next = -1
+	}
+	m.editingStep = int32(next)
 	m.reloadStepList()
 	m.persistSequence()
-	m.setSeqTip("已删除该步骤", false)
+	m.setSeqTip(fmt.Sprintf("已删除 %d 步", len(idx)), false)
+	slogf("删除步骤：共 %d 步（剩余 %d 步）", len(idx), len(m.seq))
 }
 
 func (m *TForm1) moveStep(delta int) {
-	idx := m.editingStep
-	if idx < 0 || idx >= int32(len(m.seq)) {
+	if delta != -1 && delta != 1 {
+		return
+	}
+	idx := m.selectedSteps()
+	if len(idx) == 0 {
 		m.setSeqTip("请先在列表里选一行", true)
 		return
 	}
-	to := idx + int32(delta)
-	if to < 0 || to >= int32(len(m.seq)) {
+	newSeq, sel, anchor, moved := moveBlock(m.seq, idx, int(m.editingStep), delta)
+	if !moved {
 		return
 	}
-	m.seq[idx], m.seq[to] = m.seq[to], m.seq[idx]
-	m.editingStep = to
+	m.seq = newSeq
+	m.editingStep = int32(anchor)
+	m.reloadStepList()
+	// reload 会重置选中，把多选状态按移动后的位置恢复
+	for i := 0; i < len(m.seq) && i < len(sel); i++ {
+		if sel[i] {
+			m.ListSteps.SetSelected(int32(i), true)
+		}
+	}
+	m.persistSequence()
+}
+
+// clearSteps 清空全部步骤（二次确认）
+func (m *TForm1) clearSteps() {
+	if len(m.seq) == 0 {
+		m.setSeqTip("步骤列表已经是空的", false)
+		return
+	}
+	total := len(m.seq)
+	if !confirmAction("清空步骤", fmt.Sprintf("确定清空全部 %d 个步骤吗？此操作不可撤销。", total)) {
+		return
+	}
+	m.seq = nil
+	m.editingStep = -1
 	m.reloadStepList()
 	m.persistSequence()
+	m.setSeqTip("已清空全部步骤", false)
+	slogf("清空步骤：共删除 %d 步", total)
 }
 
 // readSeqConfigFromUI 把界面上的运行控制与步骤表合成一份配置
@@ -745,6 +984,7 @@ func (m *TForm1) toggleRecord() {
 		m.cancelRecordStart()
 		return
 	}
+	m.cancelCalib()
 	m.engine.stop()
 	m.run.stop()
 	m.run.clearResult()
@@ -776,9 +1016,13 @@ func (m *TForm1) onRecTick() {
 	}
 	recLog("record start: countdown done, mouse+keyboard hook ready")
 	m.recording = true
+	m.recHide = m.CheckRecordHide.Checked()
+	slogf("录制开始：鼠标+键盘钩子已就绪（隐藏窗口=%v）", m.recHide)
 	m.BtnRecord.SetCaption("■ 停止")
 	m.SetCaption("● 录制中 — 鼠标连点器（鼠标+键盘）")
-	m.SetWindowState(types.WsMinimized)
+	if m.recHide {
+		m.SetWindowState(types.WsMinimized)
+	}
 }
 
 // stopRecord 停止录制并把结果追加到步骤表
@@ -790,7 +1034,10 @@ func (m *TForm1) stopRecord() {
 	uninstallRecorder()
 	stopMouseHook()
 	stopKeyboardHook()
-	m.SetWindowState(types.WsNormal)
+	if m.recHide {
+		m.SetWindowState(types.WsNormal)
+	}
+	m.recHide = false
 	m.SetCaption("鼠标连点器")
 	m.BtnRecord.SetCaption("● 录制")
 	// 点「停止」这一下也算一次点击，落在本窗口内就丢掉
@@ -799,17 +1046,20 @@ func (m *TForm1) stopRecord() {
 	steps := m.rec.steps()
 	recLog("record stop: steps=%d", len(steps))
 	if len(steps) == 0 {
+		slogf("录制结束：没有录到任何操作")
 		m.showHint("没有录到鼠标或键盘操作", true)
 		return
 	}
 	room := maxSeqSteps - len(m.seq)
 	if room <= 0 {
+		slogf("录制结束：步骤已满（最多 %d 步），本次未插入", maxSeqSteps)
 		m.showHint(fmt.Sprintf("步骤已满（最多 %d 步），本次录制未插入", maxSeqSteps), true)
 		return
 	}
 	if len(steps) > room {
 		steps = steps[:room]
 	}
+	slogf("录制结束：新增 %d 步（现有 %d 步）", len(steps), len(m.seq)+len(steps))
 	m.seq = append(m.seq, steps...)
 	m.editingStep = int32(len(m.seq) - 1)
 	m.reloadStepList()

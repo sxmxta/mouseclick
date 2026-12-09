@@ -29,6 +29,7 @@ const (
 	lockCaptionOn         = "锁定点击位置：已锁定 (%d, %d)"
 	lockCaptionOff        = "锁定点击位置（勾选时固定为当前鼠标位置）"
 	githubURL             = "https://github.com/sxmxta/mouseclick"
+	hintHeight            = 38 // 底部提示固定两行，长文案自动换行不截断
 )
 
 type hotkeyOption struct {
@@ -87,35 +88,37 @@ type TForm1 struct {
 	lastCount            int64
 
 	// 脚本（序列）模式
-	RadioScript  lcl.IRadioButton
-	PanelSeq     lcl.IPanel
-	ListSteps    lcl.IListBox
-	EditX        lcl.IEdit
-	EditY        lcl.IEdit
-	EditX2       lcl.IEdit
-	EditY2       lcl.IEdit
-	EditParam    lcl.IEdit
-	EditGap      lcl.IEdit
-	EditRepeat   lcl.IEdit
-	ComboAct     lcl.IComboBox
-	ComboBtn     lcl.IComboBox
-	ComboKey     lcl.IComboBox
-	ComboLoop    lcl.IComboBox
-	ComboRecKey  lcl.IComboBox
-	LabelRecKey  lcl.ILabel
-	LabelRecTip  lcl.ILabel
-	EditLoopCnt  lcl.IEdit
-	EditMaxDur   lcl.IEdit
-	EditMaxClick lcl.IEdit
-	EditDelay    lcl.IEdit
-	BtnStepAdd   lcl.IButton
-	BtnStepApply lcl.IButton
-	BtnStepDel   lcl.IButton
-	BtnStepUp    lcl.IButton
-	BtnStepDown  lcl.IButton
-	BtnRecord    lcl.IButton
-	BtnPickFrom  lcl.IButton
-	BtnPickTo    lcl.IButton
+	RadioScript     lcl.IRadioButton
+	PanelSeq        lcl.IPanel
+	ListSteps       lcl.IListBox
+	EditX           lcl.IEdit
+	EditY           lcl.IEdit
+	EditX2          lcl.IEdit
+	EditY2          lcl.IEdit
+	EditParam       lcl.IEdit
+	EditGap         lcl.IEdit
+	EditRepeat      lcl.IEdit
+	ComboAct        lcl.IComboBox
+	ComboBtn        lcl.IComboBox
+	ComboKey        lcl.IComboBox
+	ComboLoop       lcl.IComboBox
+	ComboRecKey     lcl.IComboBox
+	LabelRecKey     lcl.ILabel
+	CheckRecordHide lcl.ICheckBox
+	recHide         bool
+	EditLoopCnt     lcl.IEdit
+	EditMaxDur      lcl.IEdit
+	EditMaxClick    lcl.IEdit
+	EditDelay       lcl.IEdit
+	BtnStepAdd      lcl.IButton
+	BtnStepApply    lcl.IButton
+	BtnStepDel      lcl.IButton
+	BtnStepUp       lcl.IButton
+	BtnStepDown     lcl.IButton
+	BtnStepClear    lcl.IButton
+	BtnRecord       lcl.IButton
+	BtnPickFrom     lcl.IButton
+	BtnPickTo       lcl.IButton
 
 	// 说明与分组标题（随动作显隐/改写）
 	LabelSeqHead  lcl.ILabel // 模式说明（脚本模式顶部）
@@ -150,6 +153,7 @@ type TForm1 struct {
 	pickLeft    int
 	pickTarget  int
 	editingStep int32
+	lastRunStep int32 // 运行中在列表里高亮的步骤号（1 起），0 表示未高亮
 	seq         []seqStep
 	seqCfg      seqConfig
 	run         runner
@@ -160,6 +164,59 @@ type TForm1 struct {
 	recLeft      int
 	recording    bool
 	hintHoldTill time.Time
+
+	// 识图走到坐标
+	vision          visionConfig
+	calib           *calibJob
+	BtnVisionPick   lcl.IButton
+	BtnMoveCalib    lcl.IButton
+	BtnGlyphSave    lcl.IButton
+	EditVisionText  lcl.IEdit
+	bindTimer       lcl.ITimer
+	regionTimer     lcl.ITimer
+	calibTimer      lcl.ITimer
+	pickPollTimer   lcl.ITimer
+	bindLeft        int
+	regionLeft      int
+	calibLeft       int
+	regionPickStart time.Time
+	glyphPending    []glyphSeg
+	visionPreviewAt time.Time
+	visionPreview   string
+
+	// 输入方式（真实注入 / 窗口消息）
+	LabelRoute    lcl.ILabel
+	ComboBoxRoute lcl.IComboBox
+	LabelRouteSeq lcl.ILabel
+	ComboRouteSeq lcl.IComboBox
+	LabelRouteTip lcl.ILabel
+	BtnRouteBind  lcl.IButton
+	suppressRoute bool
+
+	// 脚本配置导入导出 + 执行日志面板（主窗右侧内嵌）
+	BtnImportCfg  lcl.IButton
+	BtnExportCfg  lcl.IButton
+	BtnShowLog    lcl.IButton
+	LogPanel      lcl.IPanel
+	logMemo       lcl.IMemo
+	logSent       int
+	logOpen       bool
+	BtnLogClose   lcl.IButton
+	BtnLogClear   lcl.IButton
+	BtnLogRefresh lcl.IButton
+	BtnLogOpen    lcl.IButton
+
+	// 每步的画面生效校验
+	CheckVerify      lcl.ICheckBox
+	BtnVerifyPick    lcl.IButton
+	LabelVerifyRetry lcl.ILabel
+	EditVerifyRetry  lcl.IEdit
+	LabelVerifyInfo  lcl.ILabel
+	verifyBufX       int32
+	verifyBufY       int32
+	verifyBufW       int32
+	verifyBufH       int32
+	regionPickKind   int // 1=坐标区 2=校验区
 }
 
 // OnFormCreate 窗体初始化事件
@@ -346,6 +403,8 @@ func (m *TForm1) applyStyle() {
 	m.LabelDoubleInterval.Font().SetColor(colors.RGBToColor(70, 74, 80))
 
 	m.LabelHint.SetParentFont(false)
+	m.LabelHint.SetWordWrap(true)
+	m.LabelHint.SetHeight(hintHeight)
 	m.LinkGitHub.SetParentFont(false)
 	m.LinkGitHub.Font().SetColor(colors.RGBToColor(0, 102, 204))
 }
@@ -417,7 +476,13 @@ func (m *TForm1) applyConfig(cfg appConfig) {
 		m.CheckBoxLock.SetCaption(lockCaptionOff)
 	}
 	m.CheckBoxCloseToTray.SetChecked(cfg.CloseToTray)
+	if m.CheckRecordHide != nil {
+		m.CheckRecordHide.SetChecked(cfg.RecordHideWindow)
+	}
 	m.applySeqConfig(cfg.Sequence)
+	m.applyVisionConfig(cfg.Vision)
+	setInputRouteByName(cfg.InputMode)
+	m.syncRouteCombos(cfg.InputMode)
 	m.applyModeUI()
 	m.cfg.set(cfg)
 }
@@ -441,6 +506,12 @@ func (m *TForm1) applyModeUI() {
 	m.PanelKey.SetVisible(!script)
 	m.LabelHotkey.SetVisible(!script)
 	m.ComboBoxHotkey.SetVisible(!script)
+	if m.LabelRoute != nil {
+		m.LabelRoute.SetVisible(!script)
+	}
+	if m.ComboBoxRoute != nil {
+		m.ComboBoxRoute.SetVisible(!script)
+	}
 	m.CheckBoxLock.SetVisible(!script)
 	m.LinkGitHub.SetVisible(!script)
 
@@ -475,15 +546,19 @@ func (m *TForm1) applyModeUI() {
 	}
 	m.LabelHotkey.SetTop(244 + delta)
 	m.ComboBoxHotkey.SetTop(240 + delta)
+	m.LabelRoute.SetTop(244 + delta)
+	m.ComboBoxRoute.SetTop(240 + delta)
 	m.CheckBoxLock.SetTop(275 + delta)
 	m.ButtonToggle.SetTop(315 + delta)
 	m.LabelHint.SetTop(371 + delta)
-	m.LinkGitHub.SetTop(397 + delta)
+	m.LinkGitHub.SetTop(371 + delta + hintHeight + 6)
 	if double {
-		m.SetHeight(429)
+		m.SetHeight(447)
+		m.syncLogPanel()
 		m.showHint("双击：两下为一组，组间等待 · "+m.hotkeyName+" 开始 / 再按暂停", false)
 	} else {
-		m.SetHeight(373)
+		m.SetHeight(391)
+		m.syncLogPanel()
 		m.showHint("连点：在鼠标位置持续点击 · "+m.hotkeyName+" 开始 / 再按暂停", false)
 	}
 	m.updateTimingLabels()
@@ -491,6 +566,7 @@ func (m *TForm1) applyModeUI() {
 
 // setMode 切换单击/双击/脚本模式；三种模式的参数各自保留
 func (m *TForm1) setMode(mode string) {
+	m.cancelCalib()
 	if mode == modeScript {
 		m.engine.stop()
 		m.run.stop()
@@ -560,6 +636,12 @@ func (m *TForm1) syncButton() {
 
 func (m *TForm1) toggle() {
 	if m.isScriptMode() {
+		if m.calib != nil {
+			m.cancelCalib()
+			m.showHint("移动校准已取消，再按一次开始脚本", false)
+			m.refreshUI()
+			return
+		}
 		if m.run.state() == stateStopped {
 			cfg := m.readSeqConfigFromUI()
 			if len(cfg.Steps) == 0 {
@@ -567,7 +649,12 @@ func (m *TForm1) toggle() {
 				return
 			}
 			m.persistSequence()
-			if !m.run.start(cfg) {
+			if msg := m.movePreflight(cfg.Steps); msg != "" {
+				slogf("启动被预检拦截：%s", msg)
+				m.showHint(msg, true)
+				return
+			}
+			if !m.run.start(cfg, m.vision) {
 				m.showHint("启动失败：序列为空", true)
 				return
 			}
@@ -583,6 +670,35 @@ func (m *TForm1) toggle() {
 		m.engine.stop()
 	}
 	m.refreshUI()
+}
+
+// movePreflight 脚本里有走到坐标步骤时，启动前先确认绑定/坐标区/字形/校准都齐了，
+// 避免跑到一半才失败
+func (m *TForm1) movePreflight(steps []seqStep) string {
+	need := false
+	for _, st := range steps {
+		if st.Action == actMove {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return ""
+	}
+	v := m.vision
+	if v.Process == "" && v.Pid == 0 {
+		return "步骤里有走到坐标：先「绑定窗口」"
+	}
+	if !v.regionReady() {
+		return "步骤里有走到坐标：先「框选并学习」坐标区"
+	}
+	if len(v.Glyphs) == 0 {
+		return "步骤里有走到坐标：先在「当前坐标」学习字形"
+	}
+	if !v.Calibrated {
+		return "步骤里有走到坐标：先「校准移动」"
+	}
+	return ""
 }
 
 func (m *TForm1) onHotkeyChanged() {
@@ -762,15 +878,24 @@ func (m *TForm1) updateHotkeyTexts() {
 }
 
 func (m *TForm1) showHint(text string, isError bool) {
-	m.LabelHint.SetCaption(text)
+	if m.LabelHint.Caption() != text {
+		m.LabelHint.SetCaption(text)
+	}
 	if isError {
 		m.LabelHint.Font().SetColor(colors.RGBToColor(200, 60, 60))
+		// 报错停在界面上多留几秒，避免被周期刷新的空闲提示立刻覆盖
+		if m.run.state() == stateStopped {
+			m.hintHoldTill = time.Now().Add(4 * time.Second)
+		}
 	} else {
 		m.LabelHint.Font().SetColor(colors.RGBToColor(0, 70, 200))
 	}
 }
 
 func (m *TForm1) refreshUI() {
+	if m.logOpen {
+		m.refreshLogView()
+	}
 	script := m.isScriptMode()
 	state := m.engine.state()
 	n := m.engine.clicks()
@@ -819,7 +944,9 @@ func (m *TForm1) refreshUI() {
 		}
 	}
 	if script {
+		m.pollCalibJob()
 		m.refreshSeqHint(state, n)
+		m.highlightRunningStep(state)
 	}
 }
 
@@ -831,12 +958,36 @@ func (m *TForm1) refreshSeqHint(state runState, clicked int64) {
 	if m.recording || m.recTimer.Enabled() {
 		return // 录制与倒计时期间保留录制提示
 	}
-	if !m.hintHoldTill.IsZero() && time.Now().Before(m.hintHoldTill) {
-		return // 刚录完的提示多留一会儿
+	if m.bindTimer.Enabled() || m.regionTimer.Enabled() || m.calibTimer.Enabled() || m.pickPollTimer.Enabled() {
+		return // 绑定 / 框选 / 校准倒计时期间保留各自的提示
+	}
+	if m.calib != nil {
+		m.showHint("移动校准："+m.calib.statusText()+"（Esc 取消）", false)
+		return
 	}
 	step, total, loop, reason := m.run.progress()
+	// 失败原因要立即显示，不能被“刚录完 / 刚绑定”的临时提示压住
+	if state == stateStopped && (reason == limitMoveFail || reason == limitStepFail) {
+		msg := m.run.failReason()
+		if msg == "" {
+			msg = "步骤执行失败"
+		}
+		m.showHint(msg, true)
+		return
+	}
+	if state == stateStopped && !m.hintHoldTill.IsZero() && time.Now().Before(m.hintHoldTill) {
+		return // 停止状态下，刚录完 / 刚报错的提示多留一会儿
+	}
 	switch state {
 	case stateRunning:
+		if m.stepActionAt(step) == actMove {
+			info := m.run.moveInfoText()
+			if info == "" {
+				info = "走到坐标：正在读取当前坐标…"
+			}
+			m.showHint(info+"（Esc 急停）", false)
+			return
+		}
 		m.showHint(fmt.Sprintf("第 %d/%d 步 · 第 %d 轮 · 已执行 %d 次（Esc 急停）", step, total, loop, clicked), false)
 	case stateArming:
 		m.showHint("延迟启动中，按热键可取消", false)
@@ -851,6 +1002,10 @@ func (m *TForm1) refreshSeqHint(state runState, clicked int64) {
 		case limitDone:
 			m.showHint("序列已跑完，自动停止", false)
 		default:
+			if m.ComboAct.ItemIndex() == actMoveIndex && m.PanelSeq.Visible() {
+				m.showHint(m.visionStatusText(), false)
+				return
+			}
 			if len(m.seq) == 0 {
 				m.showHint("点「● 录制」录一段操作，或「新增步骤」手工加一步", false)
 			} else {
@@ -858,6 +1013,14 @@ func (m *TForm1) refreshSeqHint(state runState, clicked int64) {
 			}
 		}
 	}
+}
+
+// stepActionAt 取第 step 步（1 起）的动作类型
+func (m *TForm1) stepActionAt(step int32) string {
+	if step >= 1 && int(step) <= len(m.seq) {
+		return m.seq[step-1].Action
+	}
+	return ""
 }
 
 func statusColor(state runState) types.TColor {

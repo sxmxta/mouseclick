@@ -1,0 +1,288 @@
+package app
+
+import (
+	"encoding/json"
+	"image"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// drawTestDigits 在灰度图上画几块方块当"数字"，用于验证切分和匹配链路
+func drawTestDigits(w, h int32, blocks [][4]int32) *image.Gray {
+	img := image.NewGray(image.Rect(0, 0, int(w), int(h)))
+	for i := range img.Pix {
+		img.Pix[i] = 16
+	}
+	for _, b := range blocks {
+		for y := b[1]; y < b[3]; y++ {
+			for x := b[0]; x < b[2]; x++ {
+				img.Pix[int(y)*img.Stride+int(x)] = 220
+			}
+		}
+	}
+	return img
+}
+
+func TestSplitRecognizeParse(t *testing.T) {
+	// 四段形状各异的图形 + 一个"冒号"小段，中间留空列
+	img := drawTestDigits(40, 12, [][4]int32{
+		{2, 2, 4, 11},   // 数字1：竖条
+		{7, 2, 11, 5},   // 数字2：上横
+		{7, 6, 9, 10},   // 数字2：左下块（与上横同列范围）
+		{14, 2, 15, 4},  // 冒号上点
+		{14, 6, 15, 9},  // 冒号下点（与上点同列）
+		{17, 2, 19, 11}, // 数字3：右竖
+		{19, 5, 22, 8},  // 数字3：中横
+	})
+	fg, w, h := binarizeRegion(img)
+	segs := splitGlyphs(fg, w, h)
+	if len(segs) != 4 {
+		t.Fatalf("segments = %d, want 4", len(segs))
+	}
+	tpls := map[string]glyphTpl{}
+	chars := []string{"1", "2", ":", "3"}
+	for i, seg := range segs {
+		tpls[chars[i]] = glyphTpl{W: seg.W, H: seg.H, Bits: seg.Bits}
+	}
+	text, unknown, _ := recognizeText(segs, tpls)
+	if unknown != 0 || text != "12:3" {
+		t.Fatalf("recognize = %q unknown=%d, want 12:3", text, unknown)
+	}
+	x, y, ok := parseCoordText(text)
+	if !ok || x != 12 || y != 3 {
+		t.Fatalf("parse 12:3 = (%d,%d,%v), want (12,3,true)", x, y, ok)
+	}
+
+	x, y, ok = parseCoordText("12:345")
+	if !ok || x != 12 || y != 345 {
+		t.Fatalf("parse 12:345 = (%d,%d,%v)", x, y, ok)
+	}
+}
+
+func TestGlyphScoreShift(t *testing.T) {
+	a := glyphTpl{W: 3, H: 3, Bits: []byte{0, 0, 0, 0, 1, 0, 0, 0, 0}}
+	b := glyphSeg{W: 3, H: 3, Bits: []byte{0, 0, 0, 0, 0, 1, 0, 0, 0}}
+	if s := scoreGlyph(b, a); s < 0.4 {
+		t.Fatalf("一格错位的相似度 = %v，太低", s)
+	}
+	c := glyphSeg{W: 3, H: 3, Bits: []byte{1, 0, 1, 0, 0, 1, 1, 0, 1}}
+	if s := scoreGlyph(c, a); s > 0.3 {
+		t.Fatalf("无关图形相似度 = %v，太高", s)
+	}
+}
+
+func TestWorldToScreenInverse(t *testing.T) {
+	v := visionConfig{
+		Matrix: [4]float64{0.02, -0.01, 0.01, -0.02}, // 模拟斜向坐标轴
+	}
+	dx, dy := 10.0, -4.0
+	px, py, ok := v.worldToScreen(dx, dy)
+	if !ok {
+		t.Fatal("worldToScreen failed")
+	}
+	// 再用正向矩阵乘回去验证
+	gotX := v.Matrix[0]*px + v.Matrix[1]*py
+	gotY := v.Matrix[2]*px + v.Matrix[3]*py
+	if math.Abs(gotX-dx) > 1e-9 || math.Abs(gotY-dy) > 1e-9 {
+		t.Fatalf("来回换算误差 (%v,%v)", gotX-dx, gotY-dy)
+	}
+}
+
+func TestVisionConfigNormalized(t *testing.T) {
+	v := visionConfig{
+		RegionX: -5,
+		RegionW: 9999,
+		RegionH: 50,
+		Glyphs: map[string]glyphTpl{
+			"1": {W: 3, H: 3, Bits: make([]byte, 9)},
+			"":  {W: 3, H: 3, Bits: make([]byte, 9)}, // 非法键
+			"2": {W: 3, H: 3, Bits: make([]byte, 8)}, // 位图大小不对
+		},
+		Calibrated: true,
+		Matrix:     [4]float64{1e9, 0, 0, 1e9}, // 不平滑的矩阵
+	}
+	out := v.normalized()
+	if out.RegionX != 0 || out.RegionW != regionMaxDim {
+		t.Fatalf("region = %d,%d", out.RegionX, out.RegionW)
+	}
+	if len(out.Glyphs) != 1 {
+		t.Fatalf("glyphs = %d, want 1", len(out.Glyphs))
+	}
+	if out.Calibrated {
+		t.Fatal("非法矩阵应让校准失效")
+	}
+}
+
+func TestVerifyShotChanged(t *testing.T) {
+	a := &verifyShot{w: 10, h: 10, pix: make([]byte, 100)}
+	b := &verifyShot{w: 10, h: 10, pix: make([]byte, 100)}
+	copy(b.pix, a.pix)
+	b.pix[0] = 200 // 1/100=1%，低于 2% 阈值
+	if verifyShotChanged(a, b) {
+		t.Fatal("单像素变化不应判为生效")
+	}
+	b.pix[1], b.pix[2], b.pix[3] = 200, 200, 200 // 4/100=4%
+	if !verifyShotChanged(a, b) {
+		t.Fatal("4% 变化应判为生效")
+	}
+	small := &verifyShot{w: 5, h: 10, pix: make([]byte, 50)}
+	if verifyShotChanged(a, small) {
+		t.Fatal("尺寸不一致不应判为生效")
+	}
+	if verifyShotChanged(nil, b) {
+		t.Fatal("nil 快照不应判为生效")
+	}
+}
+
+func TestStepVerifyNormalize(t *testing.T) {
+	noArea := seqStep{Action: actClick, Verify: true, VerifyW: 2, VerifyH: 20}
+	if noArea.normalized().Verify {
+		t.Fatal("校验区过小应关掉校验")
+	}
+	okStep := seqStep{Action: actClick, Verify: true, VerifyX: 10, VerifyY: 20, VerifyW: 60, VerifyH: 14, VerifyRetry: 9}
+	n := okStep.normalized()
+	if !n.Verify || n.VerifyRetry != 3 {
+		t.Fatalf("verify=%v retry=%d", n.Verify, n.VerifyRetry)
+	}
+	moveStep := seqStep{Action: actMove, X: 1, Y: 2, Verify: true, VerifyW: 60, VerifyH: 14}
+	if moveStep.normalized().Verify {
+		t.Fatal("走到坐标应忽略画面校验")
+	}
+}
+
+func TestScriptConfigFileRoundTrip(t *testing.T) {
+	hide := false
+	exp := scriptConfigFile{
+		App:              "mouseclick",
+		Kind:             scriptConfigKind,
+		Version:          1,
+		InputMode:        inputModeMessage,
+		Hotkey:           "Ctrl+F8",
+		RecordHotkey:     "F10",
+		RecordHideWindow: &hide,
+		Sequence: seqConfig{
+			Steps: []seqStep{{
+				Action: actMove, X: 10, Y: 20, Param: 2, DelayMs: 50, Repeat: 1, MoveTimeoutSec: 60,
+			}},
+			LoopMode: loopOnce,
+		},
+		Vision: visionConfig{
+			Process: "game.exe", RegionX: 1, RegionY: 2, RegionW: 50, RegionH: 12,
+			Glyphs: map[string]glyphTpl{"1": {W: 2, H: 2, Bits: make([]byte, 4)}},
+		},
+	}
+	data, err := json.Marshal(exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got scriptConfigFile
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != scriptConfigKind || got.InputMode != inputModeMessage {
+		t.Fatalf("roundtrip kind=%q input=%q", got.Kind, got.InputMode)
+	}
+	if got.Hotkey != "Ctrl+F8" || got.RecordHotkey != "F10" {
+		t.Fatalf("roundtrip hotkeys = %q/%q", got.Hotkey, got.RecordHotkey)
+	}
+	if got.RecordHideWindow == nil || *got.RecordHideWindow {
+		t.Fatalf("roundtrip recordHideWindow = %v", got.RecordHideWindow)
+	}
+	seq := got.Sequence.normalized()
+	if len(seq.Steps) != 1 || seq.Steps[0].MoveTimeoutSec != 60 || seq.Steps[0].Action != actMove {
+		t.Fatalf("sequence roundtrip = %+v", seq.Steps)
+	}
+	vis := got.Vision.normalized()
+	if vis.Process != "game.exe" || !vis.regionReady() || len(vis.Glyphs) != 1 {
+		t.Fatalf("vision roundtrip = %+v", vis)
+	}
+	// 旧文件没有 recordHideWindow 字段时保持 nil，由导入逻辑回退默认“隐藏”
+	var oldFile scriptConfigFile
+	if err := json.Unmarshal([]byte(`{"kind":"script-config","version":1}`), &oldFile); err != nil {
+		t.Fatal(err)
+	}
+	if oldFile.RecordHideWindow != nil {
+		t.Fatal("旧格式不应有 recordHideWindow")
+	}
+}
+
+func TestRunLogSnapshotAndClear(t *testing.T) {
+	old := scriptLog
+	defer func() { scriptLog = old }()
+	scriptLog = &scriptRunLog{path: filepath.Join(t.TempDir(), "script.log")}
+
+	slogf("first %d", 1)
+	slogf("second")
+	snap := runLogSnapshot()
+	if len(snap) != 2 || !strings.Contains(snap[0], "first 1") {
+		t.Fatalf("snapshot = %v", snap)
+	}
+	if _, err := os.Stat(runLogFilePath()); err != nil {
+		t.Fatalf("日志文件未落盘: %v", err)
+	}
+	clearScriptLog()
+	if len(runLogSnapshot()) != 0 {
+		t.Fatal("清空后内存仍有日志")
+	}
+	if _, err := os.Stat(runLogFilePath()); !os.IsNotExist(err) {
+		t.Fatal("清空后日志文件应删除")
+	}
+}
+
+func testSeq(n int) []seqStep {
+	out := make([]seqStep, n)
+	for i := range out {
+		out[i].X = int32(i)
+	}
+	return out
+}
+
+func TestInsertStepAfter(t *testing.T) {
+	seq := testSeq(3)
+	out, at := insertStepAfter(seq, seqStep{X: 99}, 1)
+	if at != 2 || len(out) != 4 || out[0].X != 0 || out[1].X != 1 || out[2].X != 99 || out[3].X != 2 {
+		t.Fatalf("insert after 1 = at %d %v", at, out)
+	}
+	out, at = insertStepAfter(seq, seqStep{X: 99}, -1)
+	if at != 3 || len(out) != 4 || out[3].X != 99 {
+		t.Fatalf("insert append = at %d %v", at, out)
+	}
+	out, at = insertStepAfter(nil, seqStep{X: 7}, 5)
+	if at != 0 || len(out) != 1 || out[0].X != 7 {
+		t.Fatalf("insert empty = at %d %v", at, out)
+	}
+}
+
+func TestDeleteStepsAt(t *testing.T) {
+	out := deleteStepsAt(testSeq(5), []int{3, 1, 1, 9})
+	if len(out) != 3 || out[0].X != 0 || out[1].X != 2 || out[2].X != 4 {
+		t.Fatalf("delete = %v", out)
+	}
+	if got := deleteStepsAt(nil, []int{0}); len(got) != 0 {
+		t.Fatalf("delete empty = %v", got)
+	}
+}
+
+func TestMoveBlock(t *testing.T) {
+	seq := testSeq(5)
+	out, sel, anchor, moved := moveBlock(seq, []int{1, 2}, 1, -1)
+	if !moved || anchor != 0 || len(out) != 5 || out[0].X != 1 || out[1].X != 2 || out[2].X != 0 {
+		t.Fatalf("move up = moved %v anchor %d %v", moved, anchor, out)
+	}
+	if !sel[0] || !sel[1] {
+		t.Fatalf("move up sel = %v", sel)
+	}
+	if _, _, _, moved := moveBlock(out, []int{0, 1}, 0, -1); moved {
+		t.Fatal("贴顶再上移不应移动")
+	}
+	if _, _, _, moved := moveBlock(seq, []int{3, 4}, 3, 1); moved {
+		t.Fatal("贴底再下移不应移动")
+	}
+	out, sel, anchor, moved = moveBlock(seq, []int{0, 2}, 2, 1)
+	if !moved || anchor != 3 || out[1].X != 0 || out[2].X != 3 || out[3].X != 2 || !sel[1] || !sel[3] {
+		t.Fatalf("move down mixed = moved %v anchor %d %v sel %v", moved, anchor, out, sel)
+	}
+}

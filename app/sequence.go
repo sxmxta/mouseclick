@@ -12,6 +12,7 @@ const (
 	actKey   = "key"
 	actDrag  = "drag"
 	actWheel = "wheel"
+	actMove  = "move" // 识图走到坐标
 )
 
 // 序列循环方式
@@ -20,6 +21,100 @@ const (
 	loopCount   = "count"
 	loopForever = "forever"
 )
+
+func loopModeText(mode string, count int) string {
+	switch mode {
+	case loopCount:
+		return fmt.Sprintf("循环%d次", count)
+	case loopForever:
+		return "一直循环"
+	default:
+		return "跑一遍"
+	}
+}
+
+// insertStepAfter 把 st 插到 after 行之后；after 无效（-1 或越界）时追加到末尾。
+// 返回新步骤表和插入位置（0 起）。
+func insertStepAfter(seq []seqStep, st seqStep, after int) ([]seqStep, int) {
+	at := len(seq)
+	if after >= 0 && after < len(seq) {
+		at = after + 1
+	}
+	out := make([]seqStep, len(seq)+1)
+	copy(out, seq[:at])
+	out[at] = st
+	copy(out[at+1:], seq[at:])
+	return out, at
+}
+
+// deleteStepsAt 删除给定下标的行（下标可乱序/重复），返回剩余步骤
+func deleteStepsAt(seq []seqStep, idx []int) []seqStep {
+	drop := make([]bool, len(seq))
+	for _, k := range idx {
+		if k >= 0 && k < len(seq) {
+			drop[k] = true
+		}
+	}
+	out := make([]seqStep, 0, len(seq))
+	for i, st := range seq {
+		if !drop[i] {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// moveBlock 把选中的行整体上移/下移一格；返回新步骤表、移动后的选中标记和锚点。
+// moved=false 表示已经贴边、没有变化。
+func moveBlock(seq []seqStep, idx []int, anchor, delta int) (out []seqStep, sel []bool, newAnchor int, moved bool) {
+	n := len(seq)
+	if delta != -1 && delta != 1 || n == 0 {
+		return seq, nil, anchor, false
+	}
+	out = append([]seqStep{}, seq...)
+	sel = make([]bool, n)
+	for _, k := range idx {
+		if k >= 0 && k < n {
+			sel[k] = true
+		}
+	}
+	if anchor < 0 || anchor >= n {
+		for k := 0; k < n; k++ {
+			if sel[k] {
+				anchor = k
+				break
+			}
+		}
+	}
+	if delta < 0 {
+		for i := 1; i < n; i++ {
+			if sel[i] && !sel[i-1] {
+				out[i], out[i-1] = out[i-1], out[i]
+				sel[i], sel[i-1] = sel[i-1], sel[i]
+				if anchor == i {
+					anchor = i - 1
+				} else if anchor == i-1 {
+					anchor = i
+				}
+				moved = true
+			}
+		}
+	} else {
+		for i := n - 2; i >= 0; i-- {
+			if sel[i] && !sel[i+1] {
+				out[i], out[i+1] = out[i+1], out[i]
+				sel[i], sel[i+1] = sel[i+1], sel[i]
+				if anchor == i {
+					anchor = i + 1
+				} else if anchor == i+1 {
+					anchor = i
+				}
+				moved = true
+			}
+		}
+	}
+	return out, sel, anchor, moved
+}
 
 const (
 	maxStepRepeat = 1000
@@ -42,6 +137,17 @@ type seqStep struct {
 	Param   int    `json:"param"`   // 长按/按键=毫秒，拖拽=步数，滚轮=档数（正上负下）
 	DelayMs int    `json:"delayMs"` // 本步执行完后的等待
 	Repeat  int    `json:"repeat"`  // 本步重复次数
+
+	// 画面校验：执行后校验区画面变化达到阈值才算生效；失败重试 VerifyRetry 次后停止
+	Verify      bool  `json:"verify,omitempty"`
+	VerifyX     int32 `json:"verifyX,omitempty"` // 校验区（屏幕坐标）
+	VerifyY     int32 `json:"verifyY,omitempty"`
+	VerifyW     int32 `json:"verifyW,omitempty"`
+	VerifyH     int32 `json:"verifyH,omitempty"`
+	VerifyRetry int   `json:"verifyRetry,omitempty"` // 0–3，总尝试 = 1 + VerifyRetry
+
+	// 走到坐标专用：限时秒数，0 = 不限（一直走到到达或用户停止）
+	MoveTimeoutSec int `json:"moveTimeoutSec,omitempty"`
 }
 
 // seqConfig 序列配置
@@ -95,7 +201,7 @@ func (c seqConfig) normalized() seqConfig {
 
 func (s seqStep) normalized() seqStep {
 	switch s.Action {
-	case actClick, actHold, actKey, actDrag, actWheel:
+	case actClick, actHold, actKey, actDrag, actWheel, actMove:
 	default:
 		s.Action = actClick
 	}
@@ -113,6 +219,40 @@ func (s seqStep) normalized() seqStep {
 	}
 	if s.Repeat > maxStepRepeat {
 		s.Repeat = maxStepRepeat
+	}
+
+	if s.VerifyX < -32768 {
+		s.VerifyX = -32768
+	}
+	if s.VerifyY < -32768 {
+		s.VerifyY = -32768
+	}
+	if s.VerifyX > 32767 {
+		s.VerifyX = 32767
+	}
+	if s.VerifyY > 32767 {
+		s.VerifyY = 32767
+	}
+	if s.VerifyW < 0 {
+		s.VerifyW = 0
+	}
+	if s.VerifyH < 0 {
+		s.VerifyH = 0
+	}
+	if s.VerifyW > 2000 {
+		s.VerifyW = 2000
+	}
+	if s.VerifyH > 2000 {
+		s.VerifyH = 2000
+	}
+	if s.VerifyRetry < 0 {
+		s.VerifyRetry = 0
+	}
+	if s.VerifyRetry > 3 {
+		s.VerifyRetry = 3
+	}
+	if s.Verify && (s.VerifyW < 4 || s.VerifyH < 4) {
+		s.Verify = false // 没框选校验区的勾选不生效
 	}
 	switch s.Action {
 	case actHold:
@@ -153,6 +293,25 @@ func (s seqStep) normalized() seqStep {
 		if s.Param < -maxWheelNotch {
 			s.Param = -maxWheelNotch
 		}
+	case actMove:
+		// 走到坐标：X/Y 是目标坐标，Param 是到达误差（坐标单位），重复次数无意义
+		if s.Param < 1 {
+			s.Param = moveTolDefault
+		}
+		if s.Param > 99 {
+			s.Param = 99
+		}
+		if s.MoveTimeoutSec < 0 {
+			s.MoveTimeoutSec = 0
+		}
+		if s.MoveTimeoutSec > 3600 {
+			s.MoveTimeoutSec = 3600
+		}
+		s.Repeat = 1
+		s.Button = buttonName(btnLeft)
+		s.Key = ""
+		s.X2, s.Y2 = -1, -1
+		s.Verify = false // 走到坐标自带坐标闭环校验
 	default: // click
 		if s.Param < 0 {
 			s.Param = 0
@@ -200,6 +359,8 @@ func stepActionLabel(action string) string {
 		return "拖拽"
 	case actWheel:
 		return "滚轮"
+	case actMove:
+		return "走到坐标"
 	default:
 		return "点击"
 	}
@@ -232,6 +393,11 @@ func (s seqStep) listText(idx int) string {
 		fmt.Fprintf(&b, "拖拽(%s) %s→%s %d步", stepButtonLabel(s.Button), s.posText(), end, s.Param)
 	case actWheel:
 		fmt.Fprintf(&b, "滚轮 %+d档 %s", s.Param, s.posText())
+	case actMove:
+		fmt.Fprintf(&b, "走到 (%d,%d) 误差±%d", s.X, s.Y, s.Param)
+		if s.MoveTimeoutSec > 0 {
+			fmt.Fprintf(&b, " · 限时%ds", s.MoveTimeoutSec)
+		}
 	default:
 		fmt.Fprintf(&b, "点击(%s) %s", stepButtonLabel(s.Button), s.posText())
 	}
@@ -240,6 +406,9 @@ func (s seqStep) listText(idx int) string {
 	}
 	if s.Repeat > 1 {
 		fmt.Fprintf(&b, " · ×%d", s.Repeat)
+	}
+	if s.Verify {
+		fmt.Fprintf(&b, " · 校验")
 	}
 	return b.String()
 }
