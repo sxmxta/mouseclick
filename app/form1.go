@@ -104,6 +104,7 @@ type TForm1 struct {
 	ComboKey        lcl.IComboBox
 	ComboLoop       lcl.IComboBox
 	ComboRecKey     lcl.IComboBox
+	lastActIdx      int32 // 上一次的动作类型，用于切到「走到坐标」时套用默认值
 	LabelRecKey     lcl.ILabel
 	CheckRecordHide lcl.ICheckBox
 	recHide         bool
@@ -725,7 +726,7 @@ func (m *TForm1) movePreflight(steps []seqStep) string {
 		return "步骤里有走到坐标：先在「输入方式」行点「绑定窗口」"
 	}
 	if !v.regionReady() {
-		return "步骤里有走到坐标：先「框选并学习」坐标区"
+		return "步骤里有走到坐标：先「框选坐标位置」坐标区"
 	}
 	if len(v.Glyphs) == 0 {
 		return "步骤里有走到坐标：先在「当前坐标」学习字形"

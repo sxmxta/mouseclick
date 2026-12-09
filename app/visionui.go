@@ -12,7 +12,7 @@ import (
 
 // initVisionUI 在脚本面板里创建「走到坐标」专用的控件，平时隐藏
 func (m *TForm1) initVisionUI(parent lcl.IWinControl) {
-	m.BtnVisionPick = m.seqButton(parent, "框选并学习", 158, 304, 110, 28, func(lcl.IObject) { m.startRegionPickFlow() })
+	m.BtnVisionPick = m.seqButton(parent, "框选坐标位置", 158, 304, 110, 28, func(lcl.IObject) { m.startRegionPickFlow() })
 	m.BtnMoveCalib = m.seqButton(parent, "校准移动", 274, 304, 110, 28, func(lcl.IObject) { m.startMoveCalibration() })
 	m.EditVisionText = m.seqEdit(parent, "", 92, 530, 120)
 	m.BtnGlyphSave = m.seqButton(parent, "保存字形", 216, 530, 96, 28, func(lcl.IObject) { m.saveGlyphTemplates() })
@@ -218,7 +218,7 @@ func (m *TForm1) onPickPollTick() {
 		if time.Since(m.regionPickStart) > 30*time.Second {
 			endRegionPick()
 			m.pickPollTimer.SetEnabled(false)
-			m.showHint("框选超时，重新点「框选并学习」", true)
+			m.showHint("框选超时，重新点「框选坐标位置」", true)
 		}
 		return
 	}
@@ -335,7 +335,7 @@ func (m *TForm1) startMoveCalibration() {
 		return
 	}
 	if !m.vision.regionReady() || len(m.vision.Glyphs) == 0 {
-		m.showHint("先「框选并学习」坐标区，再校准移动", true)
+		m.showHint("先「框选坐标位置」坐标区，再校准移动", true)
 		return
 	}
 	m.abortGlyphLearning()
@@ -376,9 +376,13 @@ func (m *TForm1) pollCalibJob() {
 	}
 	m.vision = v.normalized()
 	m.persistVision()
-	slogf("移动校准完成：锚点(%.0f,%.0f) 矩阵[%.4f %.4f; %.4f %.4f]",
-		m.vision.AnchorX, m.vision.AnchorY, m.vision.Matrix[0], m.vision.Matrix[1], m.vision.Matrix[2], m.vision.Matrix[3])
-	m.showNotice("移动校准完成：现在可以运行走到坐标步骤")
+	btnName := "左键"
+	if m.vision.moveButton() == btnRight {
+		btnName = "右键"
+	}
+	slogf("移动校准完成：锚点(%.0f,%.0f) 矩阵[%.4f %.4f; %.4f %.4f] 走位按键=%s",
+		m.vision.AnchorX, m.vision.AnchorY, m.vision.Matrix[0], m.vision.Matrix[1], m.vision.Matrix[2], m.vision.Matrix[3], btnName)
+	m.showNotice("移动校准完成（走位按键：" + btnName + "）：现在可以运行走到坐标步骤")
 }
 
 // cancelCalib 取消正在跑的校准任务（如切模式、开始录制、退出）
@@ -409,7 +413,7 @@ func (m *TForm1) visionStatusText() string {
 		return "走到坐标：先按「输入方式」行右侧的「绑定窗口」（3 秒后取当前前台窗口）"
 	}
 	if !v.regionReady() {
-		return "走到坐标：按「框选并学习」圈住坐标数字"
+		return "走到坐标：按「框选坐标位置」圈住坐标数字"
 	}
 	if len(v.Glyphs) == 0 {
 		return "走到坐标：框选后填当前坐标，点「保存字形」"

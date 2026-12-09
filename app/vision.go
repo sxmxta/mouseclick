@@ -10,11 +10,10 @@ import (
 // ---------- 识图寻路的数据模型 ----------
 
 const (
-	maxGlyphs      = 32
-	glyphMaxDim    = 64
-	glyphScoreMin  = 0.80 // 字形匹配低于该分数视为认不出
-	regionMaxDim   = 480
-	moveTolDefault = 2
+	maxGlyphs     = 32
+	glyphMaxDim   = 64
+	glyphScoreMin = 0.80 // 字形匹配低于该分数视为认不出
+	regionMaxDim  = 480
 )
 
 // glyphTpl 一个学习好的字形模板：二值位图，1 表示前景笔画
@@ -34,6 +33,7 @@ type visionConfig struct {
 	RegionW    int32               `json:"regionW"`
 	RegionH    int32               `json:"regionH"`
 	Glyphs     map[string]glyphTpl `json:"glyphs,omitempty"`
+	MoveButton string              `json:"moveButton,omitempty"` // 走位点击键：right=右键；空=左键（校准自动探测）
 	AnchorX    float64             `json:"anchorX"`
 	AnchorY    float64             `json:"anchorY"`
 	Matrix     [4]float64          `json:"matrix"` // 屏幕像素增量→坐标增量，行主：[m11 m12; m21 m22]
@@ -100,7 +100,21 @@ func (v visionConfig) normalized() visionConfig {
 		v.Calibrated = false
 		v.Matrix = [4]float64{}
 	}
+	// 走位按键只认 right（右键走路的部分私服），其余一律回左键
+	if strings.EqualFold(v.MoveButton, "right") {
+		v.MoveButton = "right"
+	} else {
+		v.MoveButton = ""
+	}
 	return v
+}
+
+// moveButton 走位点击用的鼠标键：校准自动探测出右键就存 right，默认左键
+func (v visionConfig) moveButton() clickButton {
+	if strings.EqualFold(v.MoveButton, "right") {
+		return btnRight
+	}
+	return btnLeft
 }
 
 func finiteMatrix(m [4]float64) bool {

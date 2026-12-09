@@ -155,7 +155,7 @@ func (m *TForm1) onGlyphPromptCancel() {
 // learnGlyphsWithText 把切好的字形和输入坐标逐字符配对并保存；返回剩余缺失数字
 func (m *TForm1) learnGlyphsWithText(txt string) (ok bool, errMsg string, missing string) {
 	if len(m.glyphPending) == 0 {
-		return false, "还没有切出字形：先点「框选并学习」", ""
+		return false, "还没有切出字形：先点「框选坐标位置」", ""
 	}
 	txt = normalizeGlyphInput(txt)
 	runes := []rune(txt)

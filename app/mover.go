@@ -129,12 +129,13 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 	}
 	var got [3][2]float64
 	prevX, prevY := x0, y0
+	walkBtn := v.moveButton()
 	for i, p := range probes {
 		j.setStatus(fmt.Sprintf("校准 %d/3：点击角色右侧/上方/左侧探针…", i+1))
 		if !messageModeCanRun() && !foregroundIsWindow(hwnd) {
 			return fail("校准中止：游戏不在前台，请切到游戏窗口再校准")
 		}
-		if ok, reason := clickClientPoint(j, hwnd, gx+p[0], gy+p[1]); !ok {
+		if ok, reason := clickClientPoint(j, hwnd, gx+p[0], gy+p[1], walkBtn); !ok {
 			return fail(reason)
 		}
 		nx, ny, changed, ok := waitCoordsChange(j, v, prevX, prevY, calibProbeWaitMs)
@@ -142,7 +143,27 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 			return fail("探针后读不到坐标，检查游戏是否切走/被遮挡")
 		}
 		if !changed {
-			return fail("点击后角色没有移动：把角色移到开阔地面（远离墙、水、NPC、怪物）再校准")
+			// 第一针没走动：部分传奇服用右键走路，换另一个键再探一次，能走就记住
+			if i > 0 {
+				return fail("点击后角色没有移动：把角色移到开阔地面（远离墙、水、NPC、怪物）再校准")
+			}
+			other := btnRight
+			if walkBtn == btnRight {
+				other = btnLeft
+			}
+			j.setStatus("没有走动，换另一个鼠标键重试…")
+			if ok, reason := clickClientPoint(j, hwnd, gx+p[0], gy+p[1], other); !ok {
+				return fail(reason)
+			}
+			nx, ny, changed, ok = waitCoordsChange(j, v, prevX, prevY, calibProbeWaitMs)
+			if !ok {
+				return fail("探针后读不到坐标，检查游戏是否切走/被遮挡")
+			}
+			if !changed {
+				return fail("点击后角色没有移动（左键、右键都试过）：把角色移到开阔地面（远离墙、水、NPC、怪物）再校准")
+			}
+			walkBtn = other
+			slogf("移动校准：左键没走动，改记右键为走位键")
 		}
 		got[i] = [2]float64{float64(nx - x0), float64(ny - y0)}
 		prevX, prevY = nx, ny
@@ -187,6 +208,11 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 	out.Matrix = t
 	out.AnchorX = float64(gx) + qx
 	out.AnchorY = float64(gy) + qy
+	if walkBtn == btnRight {
+		out.MoveButton = "right"
+	} else {
+		out.MoveButton = ""
+	}
 	out.Calibrated = true
 	j.setStatus("校准完成")
 	return calibResult{vis: out.normalized()}
@@ -203,7 +229,7 @@ func matrixSane(m [4]float64) bool {
 }
 
 // clickClientPoint 在客户区坐标处注入一次走位点击；ok=false 时 reason 说明原因
-func clickClientPoint(j *calibJob, hwnd uintptr, cx, cy int32) (ok bool, reason string) {
+func clickClientPoint(j *calibJob, hwnd uintptr, cx, cy int32, btn clickButton) (ok bool, reason string) {
 	sx, sy, convOK := clientToScreenPoint(hwnd, cx, cy)
 	if !convOK {
 		return false, "取不到探针的屏幕坐标"
@@ -212,14 +238,14 @@ func clickClientPoint(j *calibJob, hwnd uintptr, cx, cy int32) (ok bool, reason 
 	if !calibSleep(j, cursorSettleDelay) {
 		return false, "校准被取消"
 	}
-	if !pointerDownAt(btnLeft, sx, sy) {
+	if !pointerDownAt(btn, sx, sy) {
 		return false, "校准点击注入失败：" + injectFailHint()
 	}
 	if !calibSleep(j, moveClickHoldMs*time.Millisecond) {
-		pointerUpAt(btnLeft, sx, sy)
+		pointerUpAt(btn, sx, sy)
 		return false, "校准被取消"
 	}
-	if !pointerUpAt(btnLeft, sx, sy) {
+	if !pointerUpAt(btn, sx, sy) {
 		return false, "校准点击抬起失败：" + injectFailHint()
 	}
 	return true, ""
@@ -288,7 +314,7 @@ func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
 		return false
 	}
 	if !v.regionReady() || len(v.Glyphs) == 0 {
-		r.moveFail("坐标区或字形还没准备好（先『框选并学习』）")
+		r.moveFail("坐标区或字形还没准备好（先『框选坐标位置』）")
 		return false
 	}
 	if !v.Calibrated {
@@ -296,8 +322,8 @@ func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
 		return false
 	}
 	tol := st.Param
-	if tol <= 0 {
-		tol = moveTolDefault
+	if tol < 0 {
+		tol = 0
 	}
 	tol32 := int32(tol)
 	if !st.hasPos() {
@@ -407,16 +433,17 @@ func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
 			r.setStopReason(code)
 			return false
 		}
-		if !pointerDownAt(btnLeft, sx, sy) {
+		walkBtn := v.moveButton()
+		if !pointerDownAt(walkBtn, sx, sy) {
 			r.moveFail("走位点击注入失败：" + injectFailHint())
 			return false
 		}
 		if code := sleepGuard(stop, moveClickHoldMs*time.Millisecond); code != guardOK {
-			pointerUpAt(btnLeft, sx, sy)
+			pointerUpAt(walkBtn, sx, sy)
 			r.setStopReason(code)
 			return false
 		}
-		if !pointerUpAt(btnLeft, sx, sy) {
+		if !pointerUpAt(walkBtn, sx, sy) {
 			r.moveFail("走位点击抬起失败：" + injectFailHint())
 			return false
 		}

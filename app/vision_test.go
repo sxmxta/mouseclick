@@ -383,6 +383,32 @@ func TestRecognizeTestdataCoords(t *testing.T) {
 	}
 }
 
+// TestMoveButtonConfig 走位按键配置：right 生效，非法值回退左键
+func TestMoveButtonConfig(t *testing.T) {
+	if n := (visionConfig{MoveButton: "right"}).normalized(); n.MoveButton != "right" || n.moveButton() != btnRight {
+		t.Fatalf("right: %q %v", n.MoveButton, n.moveButton())
+	}
+	if n := (visionConfig{MoveButton: "Middle"}).normalized(); n.MoveButton != "" || n.moveButton() != btnLeft {
+		t.Fatalf("非法值应回左键: %q", n.MoveButton)
+	}
+	if (visionConfig{}).normalized().moveButton() != btnLeft {
+		t.Fatal("默认应为左键")
+	}
+}
+
+// TestMoveToleranceZeroDefault 走到坐标误差默认 0（精确到目标格），显式值保留
+func TestMoveToleranceZeroDefault(t *testing.T) {
+	if n := (seqStep{Action: actMove, X: 1, Y: 2, Param: -3}).normalized(); n.Param != 0 {
+		t.Fatalf("负值应归 0: %d", n.Param)
+	}
+	if k := (seqStep{Action: actMove, X: 1, Y: 2, Param: 3}).normalized(); k.Param != 3 {
+		t.Fatalf("显式误差应保留: %d", k.Param)
+	}
+	if z := (seqStep{Action: actMove, X: 1, Y: 2}).normalized(); z.Param != 0 {
+		t.Fatalf("未填应保持 0: %d", z.Param)
+	}
+}
+
 func TestSegmentsNeedLearningAndSignature(t *testing.T) {
 	img := drawTestDigits(40, 12, [][4]int32{
 		{2, 2, 4, 11},

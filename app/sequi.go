@@ -384,15 +384,30 @@ func (m *TForm1) updateActionUI() {
 		return
 	}
 	idx := m.ComboAct.ItemIndex()
+	actChanged := idx != m.lastActIdx
+	m.lastActIdx = idx
 	isKey := idx == actKeyIndex
 	isMove := idx == actMoveIndex
+	if isMove && actChanged && !m.loadingConfig {
+		// 切到「走到坐标」时显式填入默认值：间隔 200ms、超时 60s
+		// （误差只在为空时补 0，避免覆盖从步骤加载的显式值）
+		if m.EditGap != nil {
+			m.EditGap.SetText("200")
+		}
+		if m.EditRepeat != nil {
+			m.EditRepeat.SetText("60")
+		}
+	}
+	if isMove && m.EditParam != nil && m.EditParam.Text() == "" {
+		m.EditParam.SetText("0") // 误差默认 0：切到走到坐标时把默认值显示出来
+	}
 	var desc, paramCap, paramTip, posCap string
 	posCap = "位置"
 	if isMove {
 		desc = "走到坐标：识图后点地面移动；先绑定窗口并框选学习、校准移动"
 		posCap = "目标"
 		paramCap = "误差"
-		paramTip = "坐标单位（1–99）"
+		paramTip = "允许偏差，0=必须精确到目标格"
 	} else {
 		switch idx {
 		case actHoldIndex:
@@ -857,9 +872,10 @@ func (m *TForm1) readStepFields() seqStep {
 		st.Button = "left"
 	}
 	if st.Action == actMove {
-		// 走到坐标：Param 是到达误差；EditRepeat 这一格当「超时秒」用（0=不限）
-		st.Param = parseEditInt(m.EditParam, moveTolDefault)
-		st.MoveTimeoutSec = parseEditInt(m.EditRepeat, 0)
+		// 走到坐标：Param 是到达误差（0=必须精确到目标格）；EditRepeat 这一格当「超时秒」用
+		st.Param = parseEditInt(m.EditParam, 0)
+		st.DelayMs = parseEditInt(m.EditGap, 200)
+		st.MoveTimeoutSec = parseEditInt(m.EditRepeat, 60)
 		st.Verify = false
 	} else {
 		st.Verify = m.CheckVerify.Checked()

@@ -306,9 +306,9 @@ func (s seqStep) normalized() seqStep {
 			s.Param = -maxWheelNotch
 		}
 	case actMove:
-		// 走到坐标：X/Y 是目标坐标，Param 是到达误差（坐标单位），重复次数无意义
-		if s.Param < 1 {
-			s.Param = moveTolDefault
+		// 走到坐标：X/Y 是目标坐标，Param 是到达误差（坐标格数，0=必须精确到目标格）
+		if s.Param < 0 {
+			s.Param = 0
 		}
 		if s.Param > 99 {
 			s.Param = 99
