@@ -36,7 +36,7 @@ func inputRouteName() string {
 	return inputModeReal
 }
 
-// setMessageTarget 消息模式优先发给的游戏进程（来自「走到坐标」的绑定窗口）
+// setMessageTarget 消息模式的目标进程（来自脚本「输入方式」行的「绑定窗口」）
 func setMessageTarget(exe string, pid uint32) {
 	msgExeVal.Store(exe)
 	msgPidVal.Store(pid)

@@ -270,17 +270,7 @@ func (r *runner) execStepGroup(stop <-chan struct{}, st seqStep, cfg seqConfig, 
 	if useVerify {
 		attempts += st.VerifyRetry
 	}
-	for attempt := 0; attempt < attempts; attempt++ {
-		var base *verifyShot
-		if useVerify {
-			slogf("第 %d 步：画面校验第 %d/%d 次执行，先拍校验区基线", r.stepNo.Load(), attempt+1, attempts)
-			shot, err := grabVerifyShot(st)
-			if err != nil {
-				r.stepFail("校验区截图失败：" + err.Error())
-				return false
-			}
-			base = shot
-		}
+	if !useVerify {
 		for rep := 0; rep < st.Repeat; rep++ {
 			if !r.execStep(stop, st) {
 				return false
@@ -294,14 +284,50 @@ func (r *runner) execStepGroup(stop <-chan struct{}, st seqStep, cfg seqConfig, 
 				return false
 			}
 		}
-		if !useVerify {
-			return true
+		return true
+	}
+
+	for attempt := 0; attempt < attempts; attempt++ {
+		slogf("第 %d 步：画面校验第 %d/%d 次执行，先拍校验区基线", r.stepNo.Load(), attempt+1, attempts)
+		base, err := grabVerifyShot(st)
+		if err != nil {
+			r.stepFail("校验区截图失败：" + err.Error())
+			return false
 		}
-		changed, ok := r.waitVerifyChanged(stop, st, base)
+		for rep := 0; rep < st.Repeat; rep++ {
+			if !r.execStep(stop, st) {
+				return false
+			}
+			// 只有“重复之间”才等间隔；最后一步的间隔放到校验之后，
+			// 避免长间隔把瞬态变化等没了再校验导致误判
+			if rep < st.Repeat-1 {
+				if code := sleepGuard(stop, time.Duration(st.DelayMs)*time.Millisecond); code != guardOK {
+					r.setStopReason(code)
+					return false
+				}
+			}
+			if code := r.limitCode(startAt, cfg); code != limitNone {
+				r.stopReason.Store(int32(code))
+				return false
+			}
+		}
+		changed, ok, verr := r.waitVerifyChanged(stop, st, base)
 		if !ok {
 			return false
 		}
+		if verr != "" {
+			r.stepFail(verr)
+			return false
+		}
 		if changed {
+			if code := sleepGuard(stop, time.Duration(st.DelayMs)*time.Millisecond); code != guardOK {
+				r.setStopReason(code)
+				return false
+			}
+			if code := r.limitCode(startAt, cfg); code != limitNone {
+				r.stopReason.Store(int32(code))
+				return false
+			}
 			slogf("第 %d 步：校验通过（校验区已变化）", r.stepNo.Load())
 			return true
 		}

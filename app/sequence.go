@@ -386,6 +386,27 @@ func clampScreenCoord(v int32) int32 {
 	return v
 }
 
+// seqStepEditedEqual 判断编辑区算出的步骤和已存步骤是否一致（用于切行自动保存是否需要写回）
+func seqStepEditedEqual(a, b seqStep) bool {
+	if a.Action != b.Action || a.Button != b.Button || a.Key != b.Key ||
+		a.X != b.X || a.Y != b.Y || a.X2 != b.X2 || a.Y2 != b.Y2 ||
+		a.Param != b.Param || a.DelayMs != b.DelayMs || a.Repeat != b.Repeat ||
+		a.Verify != b.Verify || a.VerifyX != b.VerifyX || a.VerifyY != b.VerifyY ||
+		a.VerifyW != b.VerifyW || a.VerifyH != b.VerifyH || a.VerifyRetry != b.VerifyRetry ||
+		a.MoveTimeoutSec != b.MoveTimeoutSec {
+		return false
+	}
+	if len(a.Path) != len(b.Path) {
+		return false
+	}
+	for i := range a.Path {
+		if a.Path[i] != b.Path[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func clampCoord(v int32) int32 {
 	if v < -1 {
 		return -1

@@ -120,7 +120,7 @@ func TestVerifyShotChanged(t *testing.T) {
 	a := &verifyShot{w: 10, h: 10, pix: make([]byte, 100)}
 	b := &verifyShot{w: 10, h: 10, pix: make([]byte, 100)}
 	copy(b.pix, a.pix)
-	b.pix[0] = 200 // 1/100=1%，低于 2% 阈值
+	b.pix[0] = 200 // 1/100=1%，低于 2% 阈值且不足绝对像素下限
 	if verifyShotChanged(a, b) {
 		t.Fatal("单像素变化不应判为生效")
 	}
@@ -134,6 +134,26 @@ func TestVerifyShotChanged(t *testing.T) {
 	}
 	if verifyShotChanged(nil, b) {
 		t.Fatal("nil 快照不应判为生效")
+	}
+}
+
+func TestVerifyTinyChange(t *testing.T) {
+	// 画图里一个笔点只有 2×2 像素：50×50 校验区占比 0.16%，
+	// 属于“小而真实”的变化，必须判通过
+	a := &verifyShot{w: 50, h: 50, pix: make([]byte, 2500)}
+	b := &verifyShot{w: 50, h: 50, pix: make([]byte, 2500)}
+	copy(b.pix, a.pix)
+	b.pix[10], b.pix[11], b.pix[60], b.pix[61] = 220, 220, 220, 220
+	if !verifyShotChanged(a, b) {
+		t.Fatal("小区域 4 像素笔点应判为生效（tiny 规则）")
+	}
+	// 大区域里同样的 4 像素只占 0.013%，属于噪点量级，不应误判
+	big := &verifyShot{w: 300, h: 100, pix: make([]byte, 30000)}
+	big2 := &verifyShot{w: 300, h: 100, pix: make([]byte, 30000)}
+	copy(big2.pix, big.pix)
+	big2.pix[0], big2.pix[1], big2.pix[2], big2.pix[3] = 220, 220, 220, 220
+	if verifyShotChanged(big, big2) {
+		t.Fatal("大区域零星 4 像素不应判为生效")
 	}
 }
 
@@ -178,6 +198,47 @@ func TestDragPathNormalize(t *testing.T) {
 	click := seqStep{Action: actClick, Path: []seqPoint{{X: 1, Y: 1}, {X: 2, Y: 2}}}
 	if click.normalized().Path != nil {
 		t.Fatal("非拖拽动作不应保留轨迹")
+	}
+}
+
+func TestSegmentsNeedLearningAndSignature(t *testing.T) {
+	img := drawTestDigits(40, 12, [][4]int32{
+		{2, 2, 4, 11},
+		{7, 2, 11, 5},
+		{7, 6, 9, 10},
+		{14, 2, 15, 4},
+		{14, 6, 15, 9},
+		{17, 2, 19, 11},
+		{19, 5, 22, 8},
+	})
+	fg, w, h := binarizeRegion(img)
+	segs := splitGlyphs(fg, w, h)
+	tpls := map[string]glyphTpl{}
+	chars := []string{"1", "2", ":", "3"}
+	for i, seg := range segs {
+		tpls[chars[i]] = glyphTpl{W: seg.W, H: seg.H, Bits: seg.Bits}
+	}
+	if segmentsNeedLearning(segs, tpls) {
+		t.Fatal("全部字形都已学过，不应再要求学习")
+	}
+	if !segmentsNeedLearning(segs, map[string]glyphTpl{}) {
+		t.Fatal("没有模板时应要求学习")
+	}
+	partial := map[string]glyphTpl{"1": tpls["1"]}
+	if !segmentsNeedLearning(segs, partial) {
+		t.Fatal("缺模板时应要求学习")
+	}
+
+	sig1 := segmentsSignature(segs)
+	if sig1 != segmentsSignature(segs) {
+		t.Fatal("相同字形签名应一致")
+	}
+	segs2 := make([]glyphSeg, len(segs))
+	copy(segs2, segs)
+	segs2[0].Bits = append([]byte{}, segs[0].Bits...)
+	segs2[0].Bits[0] ^= 1
+	if sig1 == segmentsSignature(segs2) {
+		t.Fatal("位图变化后签名应不同")
 	}
 }
 
@@ -248,6 +309,9 @@ func TestRunLogSnapshotAndClear(t *testing.T) {
 	if len(snap) != 2 || !strings.Contains(snap[0], "first 1") {
 		t.Fatalf("snapshot = %v", snap)
 	}
+	if lines, total := runLogSnapshotWithTotal(); len(lines) != 2 || total != 2 {
+		t.Fatalf("total = %d lines=%d, want 2/2", total, len(lines))
+	}
 	// 时间戳只保留时分秒：HH:MM:SS 前缀
 	if len(snap[0]) < 8 || snap[0][2] != ':' || snap[0][5] != ':' {
 		t.Fatalf("日志时间格式不对: %q", snap[0])
@@ -259,8 +323,32 @@ func TestRunLogSnapshotAndClear(t *testing.T) {
 	if len(runLogSnapshot()) != 0 {
 		t.Fatal("清空后内存仍有日志")
 	}
+	if _, total := runLogSnapshotWithTotal(); total != 0 {
+		t.Fatalf("清空后 total = %d, want 0", total)
+	}
 	if _, err := os.Stat(runLogFilePath()); !os.IsNotExist(err) {
 		t.Fatal("清空后日志文件应删除")
+	}
+}
+
+func TestRunLogRingKeepsTotal(t *testing.T) {
+	old := scriptLog
+	defer func() { scriptLog = old }()
+	scriptLog = &scriptRunLog{path: filepath.Join(t.TempDir(), "ring.log")}
+	// 超过环形上限后仍能通过 total 增量追读（日志面板冻结 bug 的回归）
+	extra := runLogMaxLines + 10
+	for i := 0; i < extra; i++ {
+		slogf("line-%d", i)
+	}
+	lines, total := runLogSnapshotWithTotal()
+	if len(lines) != runLogMaxLines {
+		t.Fatalf("ring len = %d, want %d", len(lines), runLogMaxLines)
+	}
+	if total != int64(extra) {
+		t.Fatalf("total = %d, want %d", total, extra)
+	}
+	if !strings.Contains(lines[len(lines)-1], "line-") {
+		t.Fatalf("最后一行异常: %q", lines[len(lines)-1])
 	}
 }
 

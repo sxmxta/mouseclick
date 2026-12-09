@@ -79,7 +79,23 @@ var (
 	procOpenProcess   = kernel32Native.NewProc("OpenProcess")
 	procQueryFullPath = kernel32Native.NewProc("QueryFullProcessImageNameW")
 	procCloseHandle   = kernel32Native.NewProc("CloseHandle")
+
+	procSystemParams     = user32DLL.NewProc("SystemParametersInfoW")
+	procGetSystemMetrics = user32DLL.NewProc("GetSystemMetrics")
 )
+
+// screenWorkHeight 屏幕可用工作区高度（去掉任务栏），用于小屏时限制脚本面板高度
+func screenWorkHeight() int32 {
+	var r winRect
+	ok, _, _ := procSystemParams.Call(0x0030 /*SPI_GETWORKAREA*/, 0, uintptr(unsafe.Pointer(&r)), 0)
+	if ok != 0 && r.bottom > r.top {
+		return r.bottom - r.top
+	}
+	if h, _, _ := procGetSystemMetrics.Call(0 /*SM_CYSCREEN*/); h > 0 {
+		return int32(h)
+	}
+	return 900
+}
 
 func winClientRect(hwnd uintptr) (winRect, bool) {
 	var r winRect

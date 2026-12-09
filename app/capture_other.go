@@ -38,3 +38,5 @@ func clientOrigin(hwnd uintptr) (x, y int32, ok bool) {
 }
 
 func foregroundIsWindow(hwnd uintptr) bool { return false }
+
+func screenWorkHeight() int32 { return 900 }

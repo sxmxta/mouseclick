@@ -90,6 +90,8 @@ func (m *TForm1) releaseRuntime() {
 	}
 	m.runtimeReleased = true
 	m.cancelCalib()
+	m.abortGlyphLearning()
+	m.persistSequence() // commit 当前编辑并写入配置缓存，flush 才会落盘最新步骤
 	m.cfg.flush()
 	m.engine.stop()
 	m.run.stop()

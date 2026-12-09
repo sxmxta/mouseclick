@@ -15,9 +15,10 @@ const (
 )
 
 type scriptRunLog struct {
-	mu   sync.Mutex
-	path string
-	buf  []string
+	mu    sync.Mutex
+	path  string
+	buf   []string
+	total int64 // 累计行数（环形缓冲裁剪后仍单调递增，供日志面板增量追读）
 }
 
 var scriptLog = &scriptRunLog{}
@@ -36,6 +37,7 @@ func slogf(format string, args ...any) {
 	defer scriptLog.mu.Unlock()
 	now := time.Now()
 	line := now.Format("15:04:05") + " " + fmt.Sprintf(format, args...)
+	scriptLog.total++
 	scriptLog.buf = append(scriptLog.buf, line)
 	if len(scriptLog.buf) > runLogMaxLines {
 		scriptLog.buf = append([]string{}, scriptLog.buf[len(scriptLog.buf)-runLogMaxLines:]...)
@@ -58,17 +60,25 @@ func slogf(format string, args ...any) {
 
 // runLogSnapshot 日志窗口拉取当前内存里的全部日志行
 func runLogSnapshot() []string {
+	lines, _ := runLogSnapshotWithTotal()
+	return lines
+}
+
+// runLogSnapshotWithTotal 同时返回累计行数（环形缓冲裁剪不会让 total 回退），
+// 日志面板据此增量追读，3000 行后也不会冻结
+func runLogSnapshotWithTotal() ([]string, int64) {
 	scriptLog.mu.Lock()
 	defer scriptLog.mu.Unlock()
 	out := make([]string, len(scriptLog.buf))
 	copy(out, scriptLog.buf)
-	return out
+	return out, scriptLog.total
 }
 
 // clearScriptLog 清空内存日志和磁盘日志文件
 func clearScriptLog() {
 	scriptLog.mu.Lock()
 	scriptLog.buf = nil
+	scriptLog.total = 0
 	path := scriptLog.filePath()
 	scriptLog.mu.Unlock()
 	_ = os.Remove(path)

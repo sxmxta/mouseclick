@@ -151,6 +151,13 @@ var (
 	msgAltHeld   atomic.Bool
 	msgShiftHeld atomic.Bool
 	msgCtrlHeld  atomic.Bool
+
+	// 最近一次消息模式成功按下的目标窗口/客户区坐标：
+	// 抬起时若坐标已越界/窗口消失导致解析失败，用它补发 UP，避免目标卡在按下态
+	lastDownHwnd  atomic.Uintptr
+	lastDownCX    atomic.Int32
+	lastDownCY    atomic.Int32
+	lastDownValid atomic.Bool
 )
 
 // keyMessageChar 消息模式把主键翻译成 WM_CHAR：模拟 TranslateMessage 的最小集合，
@@ -343,6 +350,17 @@ func pointerMoveTo(x, y int32) bool {
 // pointerDragMoveTo 按住某个键拖拽时的移动
 func pointerDragMoveTo(btn clickButton, x, y int32) bool {
 	if inputRouteCurrent() == routeMessage {
+		// 拖拽期间固定发给 DOWN 的窗口（等同真实鼠标的 capture）：路径经过其它
+		// 子控件时轨迹也不会断线，UP 时不会被画成一条回拉的弦
+		if lastDownValid.Load() {
+			h := lastDownHwnd.Load()
+			pt := winPoint{x: x, y: y}
+			if r, _, _ := procScreenToClient.Call(h, uintptr(unsafe.Pointer(&pt))); r == 0 {
+				return false
+			}
+			_, mk := mouseDownMsg(btn)
+			return postMouseMsg(h, wmMouseMove, mk, pt.x, pt.y)
+		}
 		h, cx, cy, ok := resolveMessageMouse(x, y)
 		if ok {
 			_, mk := mouseDownMsg(btn)
@@ -356,6 +374,7 @@ func pointerDragMoveTo(btn clickButton, x, y int32) bool {
 
 func pointerDownAt(btn clickButton, x, y int32) bool {
 	if inputRouteCurrent() == routeMessage {
+		lastDownValid.Store(false)
 		h, cx, cy, ok := resolveMessageMouse(x, y)
 		if !ok {
 			return false
@@ -363,7 +382,14 @@ func pointerDownAt(btn clickButton, x, y int32) bool {
 		slogf("消息点击：目标窗口类=%s，客户区(%d,%d)", windowClassName(h), cx, cy)
 		postMouseMsg(h, wmMouseMove, 0, cx, cy)
 		msg, mk := mouseDownMsg(btn)
-		return postMouseMsg(h, msg, mk, cx, cy)
+		if !postMouseMsg(h, msg, mk, cx, cy) {
+			return false
+		}
+		lastDownHwnd.Store(h)
+		lastDownCX.Store(cx)
+		lastDownCY.Store(cy)
+		lastDownValid.Store(true)
+		return true
 	}
 	setCursorPos(x, y)
 	return mouseDown(btn)
@@ -371,6 +397,24 @@ func pointerDownAt(btn clickButton, x, y int32) bool {
 
 func pointerUpAt(btn clickButton, x, y int32) bool {
 	if inputRouteCurrent() == routeMessage {
+		// 抬起优先回给 DOWN 时的窗口：拖拽跨子控件/终点越界时也只认按下窗口，
+		// 保证 capture 能正确释放；但 lParam 必须是抬起点相对该窗口的客户区
+		// 坐标——发按下时的旧坐标，应用会把最后一段笔画拉回起点（L 闭合成三角）
+		if lastDownValid.Load() {
+			h := lastDownHwnd.Load()
+			cx, cy := lastDownCX.Load(), lastDownCY.Load()
+			pt := winPoint{x: x, y: y}
+			if r, _, _ := procScreenToClient.Call(h, uintptr(unsafe.Pointer(&pt))); r != 0 {
+				cx, cy = pt.x, pt.y
+			}
+			if postMouseMsg(h, mouseUpMsg(btn), 0, cx, cy) {
+				lastDownValid.Store(false)
+				return true
+			}
+			// 补发也失败：保留标记，下一次 UP/后续步骤仍可再试
+			slogf("消息抬起：向按下窗口补发 UP 失败 hwnd=%d", h)
+			return false
+		}
 		h, cx, cy, ok := resolveMessageMouse(x, y)
 		if !ok {
 			return false

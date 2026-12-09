@@ -284,7 +284,7 @@ func messageModeCanRun() bool {
 func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
 	v := r.vision
 	if v.Process == "" && v.Pid == 0 {
-		r.moveFail("还没绑定游戏窗口（脚本模式下按『绑定窗口』）")
+		r.moveFail("还没绑定游戏窗口（先在「输入方式」行点『绑定窗口』）")
 		return false
 	}
 	if !v.regionReady() || len(v.Glyphs) == 0 {

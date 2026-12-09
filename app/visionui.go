@@ -79,12 +79,8 @@ func (m *TForm1) updateVisionUI(isMove bool) {
 	}
 }
 
-// onPickFrom 「取点 / 绑定窗口」按钮：走到坐标动作下绑定游戏，其余照旧取光标
+// onPickFrom 「取点」按钮：取当前光标位置（绑定窗口统一走「输入方式」行的按钮）
 func (m *TForm1) onPickFrom() {
-	if m.ComboAct != nil && m.ComboAct.ItemIndex() == actMoveIndex {
-		m.bindGameWindow()
-		return
-	}
 	m.pickCursor(0)
 }
 
@@ -114,6 +110,7 @@ func (m *TForm1) bindGameWindow() {
 	if !m.scriptIdle("绑定窗口") {
 		return
 	}
+	m.abortGlyphLearning()
 	m.bindLeft = 3
 	m.showHint("3 秒后绑定当前前台窗口：请先切到游戏（别最小化）", false)
 	m.bindTimer.SetEnabled(true)
@@ -167,6 +164,7 @@ func (m *TForm1) startRegionPickFlow() {
 		m.showHint("先「绑定窗口」，再框选坐标区", true)
 		return
 	}
+	m.abortGlyphLearning()
 	m.regionPickKind = 1
 	m.regionLeft = 3
 	m.showHint("3 秒后框选坐标区：请切到游戏，把鼠标移到坐标数字附近", false)
@@ -278,6 +276,7 @@ func (m *TForm1) completeRegionPick(info regionPickInfo) {
 	}
 	m.vision.RegionX, m.vision.RegionY, m.vision.RegionW, m.vision.RegionH = rx, ry, w, h
 	m.persistVision()
+	m.stopGlyphHarvest("")
 	slogf("坐标区已设置：客户区 (%d,%d) %d×%d", rx, ry, w, h)
 
 	img, err := captureClientRegion(hwnd, rx, ry, w, h)
@@ -295,43 +294,30 @@ func (m *TForm1) completeRegionPick(info regionPickInfo) {
 	}
 	m.EditVisionText.SetText("")
 	m.hintHoldTill = time.Now().Add(10 * time.Second)
-	m.showHint(fmt.Sprintf("已切出 %d 个字形：在「当前坐标」填写此刻显示的数字（如 123:456），再点「保存字形」", len(segs)), false)
+	cx, cy := ox+rx+w/2, oy+ry+h/2
+	m.openGlyphPrompt(fmt.Sprintf("已切出 %d 个字形：输入游戏里此刻显示的坐标（如 123:456），回车学习", len(segs)), cx, cy)
+	m.showHint(fmt.Sprintf("已切出 %d 个字形：在弹出的置顶小条里输入当前坐标（回车保存）；也可回主窗手动填", len(segs)), false)
 }
 
-// saveGlyphTemplates 把切出的字形和用户输入的坐标字符一一配对，存成模板
+// saveGlyphTemplates 主窗「保存字形」：把手输坐标和切出的字形配对；成功后自动进入连续采字
 func (m *TForm1) saveGlyphTemplates() {
-	if len(m.glyphPending) == 0 {
-		m.showHint("先点「框选并学习」切出字形", true)
+	txt := ""
+	if m.EditVisionText != nil {
+		txt = m.EditVisionText.Text()
+	}
+	ok, errMsg, missing := m.learnGlyphsWithText(txt)
+	if !ok {
+		m.showHint(errMsg, true)
 		return
 	}
-	txt := normalizeGlyphInput(m.EditVisionText.Text())
-	runes := []rune(txt)
-	if len(runes) != len(m.glyphPending) {
-		m.showHint(fmt.Sprintf("字形数 %d 和输入的字符数 %d 不一致：请按游戏实际显示完整输入（如 123:456，不含空格）", len(m.glyphPending), len(runes)), true)
-		return
-	}
-	glyphs := m.vision.Glyphs
-	if glyphs == nil {
-		glyphs = map[string]glyphTpl{}
-	}
-	for i, seg := range m.glyphPending {
-		glyphs[string(runes[i])] = glyphTpl{W: seg.W, H: seg.H, Bits: seg.Bits}
-	}
-	m.vision.Glyphs = glyphs
-	m.glyphPending = nil
-	m.persistVision()
-	miss := m.vision.missingDigits()
-	slogf("学习字形：本次保存 %d 个字符，缺数字=%s", len(runes), func() string {
-		if miss == "" {
-			return "无"
-		}
-		return miss
-	}())
-	if miss == "" {
+	m.hideGlyphPrompt()
+	if missing == "" {
+		m.stopGlyphHarvest("")
 		m.showNotice("字形已保存：0–9 全部齐了")
-	} else {
-		m.showHint("字形已保存，还缺数字："+miss+"（看到坐标里有这些数字时再框选学习一次）", false)
+		return
 	}
+	m.startGlyphHarvestIfNeeded()
+	m.showHint("字形已保存，还缺数字："+missing+"（走动后自动采字，也可再框选学习）", false)
 }
 
 // ---------- 移动校准 ----------
@@ -348,6 +334,7 @@ func (m *TForm1) startMoveCalibration() {
 		m.showHint("先「框选并学习」坐标区，再校准移动", true)
 		return
 	}
+	m.abortGlyphLearning()
 	m.calibLeft = 3
 	m.showHint("3 秒后自动校准移动：请切到游戏，让角色站在开阔地面，期间不要动鼠标", false)
 	m.calibTimer.SetEnabled(true)
@@ -415,7 +402,7 @@ func (m *TForm1) cancelCalib() {
 func (m *TForm1) visionStatusText() string {
 	v := m.vision
 	if v.Process == "" && v.Pid == 0 {
-		return "走到坐标：先按「绑定窗口」（3 秒后取当前前台窗口）"
+		return "走到坐标：先按「输入方式」行右侧的「绑定窗口」（3 秒后取当前前台窗口）"
 	}
 	if !v.regionReady() {
 		return "走到坐标：按「框选并学习」圈住坐标数字"

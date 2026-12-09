@@ -90,6 +90,7 @@ type TForm1 struct {
 	// 脚本（序列）模式
 	RadioScript     lcl.IRadioButton
 	PanelSeq        lcl.IPanel
+	SeqScroll       lcl.IScrollBox
 	ListSteps       lcl.IListBox
 	EditX           lcl.IEdit
 	EditY           lcl.IEdit
@@ -199,8 +200,10 @@ type TForm1 struct {
 	BtnShowLog    lcl.IButton
 	LogPanel      lcl.IPanel
 	logMemo       lcl.IMemo
-	logSent       int
+	logSeenTotal  int64
 	logOpen       bool
+	logShownLen   int32 // 面板里已显示的字符数（增量滚动定位用）
+	logLineLens   []int // 面板里每行长度（裁剪旧行时同步扣减）
 	BtnLogClose   lcl.IButton
 	BtnLogClear   lcl.IButton
 	BtnLogRefresh lcl.IButton
@@ -217,6 +220,17 @@ type TForm1 struct {
 	verifyBufW       int32
 	verifyBufH       int32
 	regionPickKind   int // 1=坐标区 2=校验区
+
+	// 字形学习：置顶输入条 + 连续采字
+	GlyphPrompt      lcl.IForm
+	GlyphPromptLabel lcl.ILabel
+	GlyphPromptEdit  lcl.IEdit
+	harvestTimer     lcl.ITimer
+	harvestActive    bool
+	harvestDeadline  time.Time
+	harvestSig       string
+	harvestStable    int
+	harvestErrs      int
 }
 
 // OnFormCreate 窗体初始化事件
@@ -364,6 +378,7 @@ func (m *TForm1) OnShow(sender lcl.IObject) {
 func (m *TForm1) OnCloseQuery(sender lcl.IObject, canClose *bool) {
 	if !m.forceExit && m.CheckBoxCloseToTray.Checked() {
 		*canClose = false
+		m.persistSequence() // 先自动保存当前编辑并写入配置缓存，再 flush
 		m.cfg.flush()
 		m.hideMainWindow()
 		return
@@ -566,7 +581,16 @@ func (m *TForm1) applyModeUI() {
 
 // setMode 切换单击/双击/脚本模式；三种模式的参数各自保留
 func (m *TForm1) setMode(mode string) {
+	if m.isScriptMode() && mode != modeScript {
+		// 离开脚本模式前自动保存当前行，避免切走丢改动
+		if _, ok, why := m.commitCurrentStepFields(); !ok {
+			m.showHint("离开脚本模式："+why+"（该行修改未保存）", true)
+		} else {
+			m.persistSequence()
+		}
+	}
 	m.cancelCalib()
+	m.abortGlyphLearning()
 	if mode == modeScript {
 		m.engine.stop()
 		m.run.stop()
@@ -643,11 +667,16 @@ func (m *TForm1) toggle() {
 			return
 		}
 		if m.run.state() == stateStopped {
+			if _, ok, why := m.commitCurrentStepFields(); !ok {
+				m.showHint(why, true)
+				return
+			}
 			cfg := m.readSeqConfigFromUI()
 			if len(cfg.Steps) == 0 {
 				m.showHint("请先添加至少一个步骤", true)
 				return
 			}
+			m.abortGlyphLearning()
 			m.persistSequence()
 			if msg := m.movePreflight(cfg.Steps); msg != "" {
 				slogf("启动被预检拦截：%s", msg)
@@ -687,7 +716,7 @@ func (m *TForm1) movePreflight(steps []seqStep) string {
 	}
 	v := m.vision
 	if v.Process == "" && v.Pid == 0 {
-		return "步骤里有走到坐标：先「绑定窗口」"
+		return "步骤里有走到坐标：先在「输入方式」行点「绑定窗口」"
 	}
 	if !v.regionReady() {
 		return "步骤里有走到坐标：先「框选并学习」坐标区"
@@ -973,6 +1002,11 @@ func (m *TForm1) refreshSeqHint(state runState, clicked int64) {
 			msg = "步骤执行失败"
 		}
 		m.showHint(msg, true)
+		return
+	}
+	// 连续采字进行中：底部持续显示缺哪些数字
+	if state == stateStopped && m.harvestActive && !m.promptVisible() {
+		m.showHint(m.harvestStatusText(), false)
 		return
 	}
 	if state == stateStopped && !m.hintHoldTill.IsZero() && time.Now().Before(m.hintHoldTill) {

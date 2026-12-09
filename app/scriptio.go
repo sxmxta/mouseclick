@@ -82,6 +82,11 @@ func (m *TForm1) exportScriptConfig() {
 	if !m.scriptIdle("导出配置") {
 		return
 	}
+	if _, ok, why := m.commitCurrentStepFields(); !ok {
+		m.showHint(why, true)
+		return
+	}
+	m.persistSequence()
 	dlg := lcl.NewSaveDialog(m)
 	defer dlg.Free()
 	dlg.SetTitle("导出脚本配置")
@@ -127,6 +132,7 @@ func (m *TForm1) importScriptConfig() {
 	if !m.scriptIdle("导入配置") {
 		return
 	}
+	m.abortGlyphLearning()
 	dlg := lcl.NewOpenDialog(m)
 	defer dlg.Free()
 	dlg.SetTitle("导入脚本配置")
@@ -175,6 +181,13 @@ func (m *TForm1) importScriptConfig() {
 	if len(seqCfg.Steps) == 0 && vis.Process == "" && vis.Pid == 0 && len(vis.Glyphs) == 0 &&
 		strings.TrimSpace(exp.Hotkey) == "" && strings.TrimSpace(exp.RecordHotkey) == "" && exp.RecordHideWindow == nil {
 		m.showHint("导入失败：文件里没有任何可导入的脚本配置", true)
+		return
+	}
+	// 覆盖性操作先确认，避免误点导入丢掉当前脚本
+	curSteps := len(m.seq)
+	if !confirmAction("导入脚本配置", fmt.Sprintf(
+		"导入将覆盖当前脚本（%d 步）为文件里的 %d 步，确定继续？", curSteps, len(seqCfg.Steps))) {
+		slogf("导入脚本配置：已取消（用户选择“否”）")
 		return
 	}
 

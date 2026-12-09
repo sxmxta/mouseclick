@@ -92,29 +92,41 @@ func (m *TForm1) initSequenceUI() {
 	m.LabelSeqHead.Font().SetColor(colors.RGBToColor(110, 110, 110))
 	m.LabelSeqHead.SetVisible(false)
 
-	p := lcl.NewPanel(m)
-	p.SetBevelOuter(types.BvNone)
-	p.SetCaption("")
-	p.SetColor(colors.RGBToColor(255, 255, 255))
-	p.SetLeft(0)
-	p.SetTop(seqPanelTop)
-	p.SetWidth(seqFormWidth)
-	p.SetHeight(seqPanelHeightCompact)
-	p.SetParent(m)
-	p.SetVisible(false)
-	m.PanelSeq = p
+	panel := lcl.NewPanel(m)
+	panel.SetBevelOuter(types.BvNone)
+	panel.SetCaption("")
+	panel.SetColor(colors.RGBToColor(255, 255, 255))
+	panel.SetLeft(0)
+	panel.SetTop(seqPanelTop)
+	panel.SetWidth(seqFormWidth)
+	panel.SetHeight(seqPanelHeightCompact)
+	panel.SetParent(m)
+	panel.SetVisible(false)
+	m.PanelSeq = panel
 
-	m.LabelStepHead = m.seqHead(p, "① 步骤列表", 4)
-	m.LabelActHead = m.seqHead(p, "② 动作设置", 192)
-	m.LabelRunHead = m.seqHead(p, "③ 运行设置", 374)
+	// ②/③ 及列表放进可滚动容器：窗口高度受限（小屏 1366×768）时可上下滚动
+	sb := lcl.NewScrollBox(m)
+	sb.SetParent(panel)
+	sb.SetLeft(0)
+	sb.SetTop(0)
+	sb.SetWidth(seqFormWidth)
+	sb.SetHeight(seqPanelHeightCompact)
+	sb.SetAutoScroll(true)
+	sb.SetColor(colors.RGBToColor(255, 255, 255))
+	m.SeqScroll = sb
+	p := lcl.IWinControl(sb) // 后续控件统一挂到滚动容器里
+
+	m.LabelStepHead = m.seqHead(sb, "① 步骤列表", 4)
+	m.LabelActHead = m.seqHead(sb, "② 动作设置", 192)
+	m.LabelRunHead = m.seqHead(sb, "③ 运行设置", 374)
 	m.LabelRunHead.SetWidth(140)
-	m.BtnImportCfg = m.seqButton(p, "导入", 168, 378, 56, 24, func(lcl.IObject) { m.importScriptConfig() })
+	m.BtnImportCfg = m.seqButton(sb, "导入", 168, 378, 56, 24, func(lcl.IObject) { m.importScriptConfig() })
 	m.BtnImportCfg.SetHint("从 JSON 文件导入完整脚本配置（步骤 + 运行设置 + 识图/校准）")
 	m.BtnImportCfg.SetShowHint(true)
-	m.BtnExportCfg = m.seqButton(p, "导出", 230, 378, 56, 24, func(lcl.IObject) { m.exportScriptConfig() })
+	m.BtnExportCfg = m.seqButton(sb, "导出", 230, 378, 56, 24, func(lcl.IObject) { m.exportScriptConfig() })
 	m.BtnExportCfg.SetHint("把完整脚本配置导出成 JSON 文件")
 	m.BtnExportCfg.SetShowHint(true)
-	m.BtnShowLog = m.seqButton(p, "执行日志", 292, 378, 92, 24, func(lcl.IObject) { m.toggleLogPanel() })
+	m.BtnShowLog = m.seqButton(sb, "执行日志", 292, 378, 92, 24, func(lcl.IObject) { m.toggleLogPanel() })
 	m.BtnShowLog.SetHint("打开 / 关闭主窗右侧的执行日志面板")
 	m.BtnShowLog.SetShowHint(true)
 	m.initLogPanel()
@@ -125,7 +137,7 @@ func (m *TForm1) initSequenceUI() {
 	lb.SetWidth(seqContentWidth)
 	lb.SetHeight(116)
 	lb.SetColor(colors.RGBToColor(255, 255, 255))
-	lb.SetParent(p)
+	lb.SetParent(sb)
 	lb.SetOnClick(func(lcl.IObject) { m.loadStepFromList() })
 	// 运行时用代码改选中行（高亮当前步骤），不能让它触发 OnClick 改写编辑中的字段
 	lb.SetClickOnSelChange(false)
@@ -134,7 +146,7 @@ func (m *TForm1) initSequenceUI() {
 	lb.SetExtendedSelect(true)
 	m.ListSteps = lb
 
-	m.BtnStepAdd = m.seqButton(p, "新增步骤", 16, 152, 76, 28, func(lcl.IObject) { m.addStep() })
+	m.BtnStepAdd = m.seqButton(sb, "新增步骤", 16, 152, 76, 28, func(lcl.IObject) { m.addStep() })
 	m.BtnStepApply = m.seqButton(p, "保存本步", 100, 152, 76, 28, func(lcl.IObject) { m.applyStep() })
 	m.BtnStepDel = m.seqButton(p, "删除", 184, 152, 52, 28, func(lcl.IObject) { m.deleteStep() })
 	m.BtnStepUp = m.seqButton(p, "↑", 244, 152, 40, 28, func(lcl.IObject) { m.moveStep(-1) })
@@ -411,9 +423,6 @@ func (m *TForm1) updateActionUI() {
 	m.LabelPosStart.SetCaption(posCap)
 	m.LabelParam.SetCaption(paramCap)
 	m.LabelParamTip.SetCaption(paramTip)
-	if isMove {
-		m.BtnPickFrom.SetCaption("绑定窗口")
-	}
 
 	showBtn := !isMove && idx != actWheelIndex && !isKey
 	m.LabelBtn.SetVisible(showBtn)
@@ -425,7 +434,8 @@ func (m *TForm1) updateActionUI() {
 	m.LabelPosY1.SetVisible(showPos)
 	m.EditX.SetVisible(showPos)
 	m.EditY.SetVisible(showPos)
-	m.BtnPickFrom.SetVisible(showPos)
+	// 走到坐标不再单独放绑定按钮：统一用「输入方式」行右侧的「绑定窗口」
+	m.BtnPickFrom.SetVisible(showPos && !isMove)
 	m.LabelKeyCap.SetVisible(isKey)
 	m.ComboKey.SetVisible(isKey)
 	m.LabelKeyTip.SetVisible(isKey)
@@ -451,7 +461,7 @@ func (m *TForm1) seqVerifyRowVisible() bool {
 	return m.ComboAct != nil && m.ComboAct.ItemIndex() != actMoveIndex
 }
 
-// seqPanelHeight 面板高度 = 基准 + 工具行 + 终点行 + 校验行
+// seqPanelHeight 面板内容高度 = 基准 + 工具行 + 终点行 + 校验行
 func (m *TForm1) seqPanelHeight() int32 {
 	h := int32(seqPanelHeightCompact) + 32 // ③ 标题行的导入/导出/日志按钮
 	if m.seqWithEnd() {
@@ -461,6 +471,21 @@ func (m *TForm1) seqPanelHeight() int32 {
 		h += 32
 	}
 	return h
+}
+
+const seqNonClientEstimate = 39 // 标题栏+边框的近似高度
+
+// seqViewportHeight 窗口可用高度内的面板可视高度；内容更高时由滚动容器滚动
+func (m *TForm1) seqViewportHeight(content int32) int32 {
+	maxOuter := screenWorkHeight() - 10
+	maxVP := maxOuter - seqNonClientEstimate - (seqPanelTop + 12 + 58 + 64)
+	if maxVP < 200 {
+		maxVP = 200
+	}
+	if content > maxVP {
+		return maxVP
+	}
+	return content
 }
 
 // layoutSeqFields 按是否需要终点行 / 校验行，把下面的行整体下移
@@ -535,12 +560,28 @@ func (m *TForm1) layoutSeqFields() {
 
 	m.LabelSeqTip.SetTop(606 + shift + vshift)
 
-	m.PanelSeq.SetHeight(m.seqPanelHeight())
+	contentH := m.seqPanelHeight()
+	vp := m.seqViewportHeight(contentH)
+	if m.SeqScroll != nil {
+		m.SeqScroll.SetHeight(vp)
+		if vb := m.SeqScroll.VertScrollBar(); vb != nil {
+			vb.SetRange(contentH)
+			vb.SetVisible(contentH > vp)
+		}
+		if hb := m.SeqScroll.HorzScrollBar(); hb != nil {
+			hb.SetRange(0)
+			hb.SetVisible(false)
+		}
+	}
+	m.PanelSeq.SetHeight(vp)
 }
 
 // layoutSeqWindow 面板高度变化后，下面的按钮、提示和窗口一起贴合
 func (m *TForm1) layoutSeqWindow() {
-	h := m.seqPanelHeight()
+	h := int32(seqPanelHeightCompact)
+	if m.PanelSeq != nil {
+		h = m.PanelSeq.Height()
+	}
 	btnTop := int32(seqPanelTop) + h + 12
 	m.ButtonToggle.SetTop(btnTop)
 	m.LabelHint.SetTop(btnTop + 58)
@@ -692,12 +733,82 @@ func (m *TForm1) writeStepFields(st seqStep) {
 	m.updateActionUI()
 }
 
+// stagedCurrentStep 校验并生成当前编辑区对应的步骤（含“保留原轨迹”逻辑）；
+// ok=false 时 why 说明哪里不合法
+func (m *TForm1) stagedCurrentStep() (st seqStep, ok bool, why string) {
+	st = m.readStepFields()
+	if st.Action == actDrag && (!st.hasPos() || !st.hasEnd()) {
+		return st, false, "当前行是拖拽但缺起点/终点坐标，先补全或改回再切换"
+	}
+	if st.Action == actMove && !st.hasPos() {
+		return st, false, "当前行是走到坐标但目标 X/Y 为空，先补全再切换"
+	}
+	if st.Action != actMove && m.CheckVerify.Checked() && (m.verifyBufW < 4 || m.verifyBufH < 4) {
+		return st, false, "当前行勾选了生效校验但没框选校验区"
+	}
+	if st.Action == actKey && !keyComboValid(st.Key) {
+		return st, false, "按键写法无法识别，可填 A、F5、Ctrl+C、Num+ 这类名称"
+	}
+	if st.Action == actDrag && len(st.Path) == 0 {
+		old := m.seq[m.editingStep]
+		if old.Action == actDrag && len(old.Path) >= 2 && st.hasPos() && st.hasEnd() &&
+			st.X == old.Path[0].X && st.Y == old.Path[0].Y &&
+			st.X2 == old.Path[len(old.Path)-1].X && st.Y2 == old.Path[len(old.Path)-1].Y {
+			st.Path = old.Path
+			st = st.normalized()
+		}
+	}
+	return st, true, ""
+}
+
+// commitCurrentStepFields 切行/新增/开始运行前自动保存当前编辑区；
+// ok=false 表示有无效修改（调用方应阻止切换并给出 why）
+func (m *TForm1) commitCurrentStepFields() (changed bool, ok bool, why string) {
+	if m.editingStep < 0 || m.editingStep >= int32(len(m.seq)) {
+		return false, true, ""
+	}
+	st, valid, why := m.stagedCurrentStep()
+	if !valid {
+		return false, false, why
+	}
+	if seqStepEditedEqual(st, m.seq[m.editingStep]) {
+		return false, true, ""
+	}
+	m.seq[m.editingStep] = st
+	return true, true, ""
+}
+
 func (m *TForm1) loadStepFromList() {
 	idx := m.ListSteps.ItemIndex()
 	if idx < 0 || idx >= int32(len(m.seq)) {
 		return
 	}
+	if idx != m.editingStep {
+		changed, ok, why := m.commitCurrentStepFields()
+		if !ok {
+			m.setSeqTip(why, true)
+			if m.editingStep >= 0 && int(m.editingStep) < len(m.seq) {
+				m.ListSteps.SetItemIndex(m.editingStep)
+			}
+			return
+		}
+		if changed {
+			// 刷新旧行摘要，同时保留多选状态
+			sel := make([]bool, len(m.seq))
+			for i := range sel {
+				sel[i] = m.ListSteps.Selected(int32(i))
+			}
+			m.reloadStepList()
+			for i := 0; i < len(m.seq) && i < len(sel); i++ {
+				if sel[i] {
+					m.ListSteps.SetSelected(int32(i), true)
+				}
+			}
+			m.persistSequence()
+		}
+	}
 	m.editingStep = idx
+	m.ListSteps.SetItemIndex(idx)
 	m.writeStepFields(m.seq[idx])
 }
 
@@ -774,6 +885,10 @@ func (m *TForm1) selectedSteps() []int {
 }
 
 func (m *TForm1) addStep() {
+	if _, ok, why := m.commitCurrentStepFields(); !ok {
+		m.setSeqTip(why, true)
+		return
+	}
 	st := m.readStepFields()
 	if st.Action == actDrag && (!st.hasPos() || !st.hasEnd()) {
 		m.setSeqTip("拖拽步骤需要起点和终点坐标（可点“取起点/取终点”）", true)
@@ -809,41 +924,18 @@ func (m *TForm1) addStep() {
 }
 
 func (m *TForm1) applyStep() {
-	st := m.readStepFields()
 	if m.editingStep < 0 || m.editingStep >= int32(len(m.seq)) {
 		m.setSeqTip("请先在列表里选一行", true)
 		return
 	}
-	if st.Action == actDrag && (!st.hasPos() || !st.hasEnd()) {
-		m.setSeqTip("拖拽步骤需要起点和终点坐标", true)
+	if _, ok, why := m.commitCurrentStepFields(); !ok {
+		m.setSeqTip(why, true)
 		return
 	}
-	if st.Action == actMove && !st.hasPos() {
-		m.setSeqTip("走到坐标需要目标 X/Y（0–32767）", true)
-		return
-	}
-	if st.Action != actMove && m.CheckVerify.Checked() && (m.verifyBufW < 4 || m.verifyBufH < 4) {
-		m.setSeqTip("勾选了生效校验但还没框选校验区：点「框选校验区」圈出会变化的区域", true)
-		return
-	}
-	if st.Action == actKey && !keyComboValid(st.Key) {
-		m.setSeqTip("按键写法无法识别，可填 A、F5、Ctrl+C、Num+ 这类名称", true)
-		return
-	}
-	// 编辑拖拽步骤时若没改起终点，保留原录制轨迹（改了点位则退化为直线）
-	if st.Action == actDrag && len(st.Path) == 0 {
-		old := m.seq[m.editingStep]
-		if old.Action == actDrag && len(old.Path) >= 2 && st.hasPos() && st.hasEnd() &&
-			st.X == old.Path[0].X && st.Y == old.Path[0].Y &&
-			st.X2 == old.Path[len(old.Path)-1].X && st.Y2 == old.Path[len(old.Path)-1].Y {
-			st.Path = old.Path
-			st = st.normalized()
-		}
-	}
-	m.seq[m.editingStep] = st
+	stepNo := m.editingStep + 1
 	m.reloadStepList()
 	m.persistSequence()
-	m.setSeqTip(fmt.Sprintf("第 %d 步已更新", m.editingStep+1), false)
+	m.setSeqTip(fmt.Sprintf("第 %d 步已更新", stepNo), false)
 }
 
 func (m *TForm1) deleteStep() {
@@ -851,6 +943,24 @@ func (m *TForm1) deleteStep() {
 	if len(idx) == 0 {
 		m.setSeqTip("请先在列表里选一行（Ctrl/Shift 可多选）", true)
 		return
+	}
+	deletingCurrent := false
+	for _, k := range idx {
+		if int32(k) == m.editingStep {
+			deletingCurrent = true
+			break
+		}
+	}
+	if !deletingCurrent {
+		if _, ok, why := m.commitCurrentStepFields(); !ok {
+			m.setSeqTip(why, true)
+			return
+		}
+	}
+	if len(idx) > 1 {
+		if !confirmAction("删除步骤", fmt.Sprintf("确定删除选中的 %d 个步骤？", len(idx))) {
+			return
+		}
 	}
 	minIdx := idx[0]
 	m.seq = deleteStepsAt(m.seq, idx)
@@ -878,6 +988,10 @@ func (m *TForm1) moveStep(delta int) {
 	idx := m.selectedSteps()
 	if len(idx) == 0 {
 		m.setSeqTip("请先在列表里选一行", true)
+		return
+	}
+	if _, ok, why := m.commitCurrentStepFields(); !ok {
+		m.setSeqTip(why, true)
 		return
 	}
 	newSeq, sel, anchor, moved := moveBlock(m.seq, idx, int(m.editingStep), delta)
@@ -936,6 +1050,9 @@ func (m *TForm1) persistSequence() {
 	if m.loadingConfig {
 		return
 	}
+	// 立即把当前编辑区写回步骤表：改完参数/按键后直接关窗口或切模式也不丢改动
+	// （无效修改保持旧值，切换/运行等关键入口仍会显式拦截提示）
+	_, _, _ = m.commitCurrentStepFields()
 	cfg := m.readSeqConfigFromUI()
 	m.seqCfg = cfg
 	seq := cfg
@@ -995,6 +1112,7 @@ func (m *TForm1) toggleRecord() {
 		return
 	}
 	m.cancelCalib()
+	m.abortGlyphLearning()
 	m.engine.stop()
 	m.run.stop()
 	m.run.clearResult()
@@ -1070,10 +1188,16 @@ func (m *TForm1) stopRecord() {
 		steps = steps[:room]
 	}
 	slogf("录制结束：新增 %d 步（现有 %d 步）", len(steps), len(m.seq)+len(steps))
+	// 插入录制结果前先保住当前行的修改（无效就提示，但不影响录制结果插入）
+	_, commitOK, commitWhy := m.commitCurrentStepFields()
 	m.seq = append(m.seq, steps...)
 	m.editingStep = int32(len(m.seq) - 1)
 	m.reloadStepList()
 	m.persistSequence()
+	if !commitOK {
+		m.showHint(fmt.Sprintf("已录制 %d 步并插入；当前行修改无效未保存：%s", len(steps), commitWhy), true)
+		return
+	}
 	m.showNotice(fmt.Sprintf("已录制 %d 步，已插入步骤表", len(steps)))
 }
 
