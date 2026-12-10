@@ -9,6 +9,8 @@ func mouseUp(b clickButton) bool { return false }
 
 func setCursorPos(x, y int32) {}
 
+func moveMouseRelative(dx, dy int32) bool { return false }
+
 func mouseWheel(delta int32) bool { return false }
 
 func escapePressed() bool { return false }

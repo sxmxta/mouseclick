@@ -127,7 +127,7 @@ func (m *TForm1) initSequenceUI() {
 	m.BtnExportCfg.SetHint("把完整脚本配置导出成 JSON 文件")
 	m.BtnExportCfg.SetShowHint(true)
 	m.BtnGlyphImport = m.seqButton(sb, "导入模板", 188, 378, 68, 24, func(lcl.IObject) { m.importGlyphTemplates() })
-	m.BtnGlyphImport.SetHint("导入数字模板：0.png–9.png，分隔符可选 mh.png=冒号；导入后不再逐个学字")
+	m.BtnGlyphImport.SetHint("导入数字模板：0.png–9.png，分隔符可选 mh.png=冒号；所有「自动走到坐标」步骤共用（全局设置）")
 	m.BtnGlyphImport.SetShowHint(true)
 	m.BtnShowLog = m.seqButton(sb, "执行日志", 260, 378, 64, 24, func(lcl.IObject) { m.toggleLogPanel() })
 	m.BtnShowLog.SetHint("打开 / 关闭主窗右侧的执行日志面板")
@@ -228,8 +228,15 @@ func (m *TForm1) initSequenceUI() {
 
 	m.LabelDelay = m.seqLabel(p, "延迟", seqContentLeft, 450, seqLabelWidth)
 	m.EditDelay = m.seqEdit(p, "0", seqCtrlX, 442, 60)
-	m.LabelDelayTip = m.seqLabel(p, "秒 · 0 为立即开始", 158, 450, 226)
+	m.LabelDelayTip = m.seqLabel(p, "秒", 158, 450, 16)
 	m.LabelDelayTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
+	m.LabelLoopGap = m.seqLabel(p, "循环间隔", 184, 450, 64)
+	m.LabelLoopGap.Font().SetColor(colors.RGBToColor(110, 110, 110))
+	m.EditLoopGap = m.seqEdit(p, "0", 252, 442, 60)
+	m.EditLoopGap.SetHint("每一轮全部步骤跑完后，等多少秒再开始下一轮；最后一轮结束不等待（0 = 立即）")
+	m.EditLoopGap.SetShowHint(true)
+	m.LabelGapSec = m.seqLabel(p, "秒", 316, 450, 16)
+	m.LabelGapSec.Font().SetColor(colors.RGBToColor(110, 110, 110))
 
 	m.initRouteSeqUI(p)
 	m.LabelRecKey = m.seqLabel(p, "录制热键", seqContentLeft, 514, seqLabelWidth)
@@ -281,7 +288,7 @@ func (m *TForm1) initSequenceUI() {
 	m.ComboAct.SetOnChange(func(lcl.IObject) { m.updateActionUI() })
 	m.ComboBtn.SetOnChange(func(lcl.IObject) { m.persistSequence() })
 	m.ComboLoop.SetOnChange(func(lcl.IObject) { m.updateLoopUI(); m.persistSequence() })
-	for _, ed := range []lcl.IEdit{m.EditLoopCnt, m.EditMaxDur, m.EditMaxClick, m.EditDelay} {
+	for _, ed := range []lcl.IEdit{m.EditLoopCnt, m.EditMaxDur, m.EditMaxClick, m.EditDelay, m.EditLoopGap} {
 		ed.SetOnChange(func(lcl.IObject) { m.persistSequence() })
 	}
 
@@ -384,18 +391,25 @@ func (m *TForm1) updateActionUI() {
 		return
 	}
 	idx := m.ComboAct.ItemIndex()
+	prevAct := m.lastActIdx
 	actChanged := idx != m.lastActIdx
 	m.lastActIdx = idx
 	isKey := idx == actKeyIndex
 	isMove := idx == actMoveIndex
-	if isMove && actChanged && !m.loadingConfig {
-		// 切到「走到坐标」时显式填入默认值：间隔 200ms、超时 60s
-		// （误差只在为空时补 0，避免覆盖从步骤加载的显式值）
-		if m.EditGap != nil {
-			m.EditGap.SetText("200")
-		}
-		if m.EditRepeat != nil {
-			m.EditRepeat.SetText("60")
+	if actChanged && !m.loadingConfig {
+		if isMove {
+			// 切到「走到坐标」时显式填入默认值：间隔 200ms、超时 60s
+			// （误差只在为空时补 0，避免覆盖从步骤加载的显式值）
+			if m.EditGap != nil {
+				m.EditGap.SetText("200")
+			}
+			if m.EditRepeat != nil {
+				m.EditRepeat.SetText("60")
+			}
+		} else if prevAct == actMoveIndex && m.EditRepeat != nil {
+			// 从走到坐标切回其它动作：这一格从「超时秒」变回「重复」，
+			// 不能把 60 秒当成“重复 60 次”，重置为 1
+			m.EditRepeat.SetText("1")
 		}
 	}
 	if isMove && m.EditParam != nil && m.EditParam.Text() == "" {
@@ -548,6 +562,9 @@ func (m *TForm1) layoutSeqFields() {
 	m.LabelDelay.SetTop(482 + shift + vshift)
 	m.EditDelay.SetTop(474 + shift + vshift)
 	m.LabelDelayTip.SetTop(482 + shift + vshift)
+	m.LabelLoopGap.SetTop(482 + shift + vshift)
+	m.EditLoopGap.SetTop(474 + shift + vshift)
+	m.LabelGapSec.SetTop(482 + shift + vshift)
 
 	m.LabelRouteSeq.SetTop(514 + shift + vshift)
 	m.ComboRouteSeq.SetTop(506 + shift + vshift)
@@ -628,6 +645,7 @@ func (m *TForm1) applySeqConfig(cfg seqConfig) {
 	m.EditMaxDur.SetText(strconv.Itoa(cfg.MaxDurationSec))
 	m.EditMaxClick.SetText(strconv.Itoa(cfg.MaxClicks))
 	m.EditDelay.SetText(strconv.Itoa(cfg.StartDelayMs / 1000))
+	m.EditLoopGap.SetText(strconv.Itoa(cfg.LoopGapSec))
 	m.loadingConfig = prev
 
 	m.updateLoopUI()
@@ -891,10 +909,8 @@ func (m *TForm1) selectedSteps() []int {
 }
 
 func (m *TForm1) addStep() {
-	if _, ok, why := m.commitCurrentStepFields(); !ok {
-		m.setSeqTip(why, true)
-		return
-	}
+	// 新增只以当前编辑区内容创建一条新步骤，不回写选中的历史行——
+	// 拿旧行当模板改字段时，历史步骤不会被改动
 	st := m.readStepFields()
 	if st.Action == actDrag && (!st.hasPos() || !st.hasEnd()) {
 		m.setSeqTip("拖拽步骤需要起点和终点坐标（可点“取起点/取终点”）", true)
@@ -1049,6 +1065,7 @@ func (m *TForm1) readSeqConfigFromUI() seqConfig {
 	cfg.MaxDurationSec = parseEditInt(m.EditMaxDur, 0)
 	cfg.MaxClicks = parseEditInt(m.EditMaxClick, 0)
 	cfg.StartDelayMs = parseEditInt(m.EditDelay, 0) * 1000
+	cfg.LoopGapSec = parseEditInt(m.EditLoopGap, 0)
 	return cfg.normalized()
 }
 

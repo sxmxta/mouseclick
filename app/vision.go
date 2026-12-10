@@ -3,8 +3,13 @@ package app
 import (
 	"fmt"
 	"image"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // ---------- 识图寻路的数据模型 ----------
@@ -210,8 +215,9 @@ func otsuThreshold(gray *image.Gray) uint8 {
 	return bestT
 }
 
-// binarizeRegion 把灰度图转成前景位图；默认笔画为亮色，若亮色占了大多数则自动反相
-func binarizeRegion(img *image.Gray) (fg []byte, w, h int32) {
+// binarizeRegionOtsu Otsu 阈值 + 少数侧为前景（亮底暗字/暗底亮字都能用），
+// 作为亮核二值化失败后的备选
+func binarizeRegionOtsu(img *image.Gray) (fg []byte, w, h int32) {
 	t := otsuThreshold(img)
 	w, h = int32(img.Rect.Dx()), int32(img.Rect.Dy())
 	fg = make([]byte, int(w)*int(h))
@@ -222,6 +228,155 @@ func binarizeRegion(img *image.Gray) (fg []byte, w, h int32) {
 			if row[x] > t {
 				fg[y*w+x] = 1
 				bright++
+			}
+		}
+	}
+	if bright > int(w)*int(h)/2 {
+		for i := range fg {
+			if fg[i] == 1 {
+				fg[i] = 0
+			} else {
+				fg[i] = 1
+			}
+		}
+	}
+	return fg, w, h
+}
+
+// glyphHit 一个切出字形的识别结果（known=false 表示认不出）
+type glyphHit struct {
+	ch    byte
+	known bool
+}
+
+// recognizeHits 逐字形给出最佳匹配字符
+func recognizeHits(segs []glyphSeg, templates map[string]glyphTpl) []glyphHit {
+	hits := make([]glyphHit, len(segs))
+	for i, g := range segs {
+		bestCh, best := byte(0), 0.0
+		for ch, tpl := range templates {
+			if s := scoreGlyph(g, tpl); s > best {
+				bestCh, best = ch[0], s
+			}
+		}
+		hits[i] = glyphHit{ch: bestCh, known: best >= glyphScoreMin}
+	}
+	return hits
+}
+
+// collectHits 拼出认得的文字（认不出的跳过并计数）
+func collectHits(hits []glyphHit) (string, int) {
+	var b strings.Builder
+	unknown := 0
+	for _, h := range hits {
+		if h.known {
+			b.WriteByte(h.ch)
+		} else {
+			unknown++
+		}
+	}
+	return b.String(), unknown
+}
+
+// parseColonCoords 以冒号为中心，取紧邻左右两段连续数字作为 X/Y；
+// 坐标区边缘混进来的图标、杂字一律忽略（被截断的残片会触发贴边检测，不会走到这里）
+func parseColonCoords(hits []glyphHit) (x, y int32, ok bool) {
+	ci := -1
+	for i, h := range hits {
+		if h.known && h.ch == ':' {
+			ci = i
+			break
+		}
+	}
+	if ci < 0 {
+		return 0, 0, false
+	}
+	var left []byte
+	for i := ci - 1; i >= 0; i-- {
+		h := hits[i]
+		if h.known && h.ch >= '0' && h.ch <= '9' {
+			left = append(left, h.ch)
+			continue
+		}
+		break
+	}
+	var right []byte
+	for i := ci + 1; i < len(hits); i++ {
+		h := hits[i]
+		if h.known && h.ch >= '0' && h.ch <= '9' {
+			right = append(right, h.ch)
+			continue
+		}
+		break
+	}
+	// 反向收集的左段需要翻正
+	for i, j := 0, len(left)-1; i < j; i, j = i+1, j-1 {
+		left[i], left[j] = left[j], left[i]
+	}
+	if len(left) == 0 || len(right) == 0 || len(left) > 6 || len(right) > 6 {
+		return 0, 0, false
+	}
+	x, okX := parseCoordRun(string(left))
+	y, okY := parseCoordRun(string(right))
+	if !okX || !okY {
+		return 0, 0, false
+	}
+	return x, y, true
+}
+
+// parseCoordRun 一排数字转坐标值（0–32767）
+func parseCoordRun(s string) (int32, bool) {
+	if len(s) == 0 || len(s) > 6 {
+		return 0, false
+	}
+	var v int32
+	for i := 0; i < len(s); i++ {
+		v = v*10 + int32(s[i]-'0')
+	}
+	if v < 0 || v > 32767 {
+		return 0, false
+	}
+	return v, true
+}
+func binarizeRegion(img *image.Gray) (fg []byte, w, h int32) {
+	t := otsuThreshold(img)
+	// 字形是纯亮核心笔画：按画面最亮点取 80% 亮度当阈值，排除游戏背景里的
+	// 亮色地形/光效（远低于字形核心的 255），避免噪点和笔画连成一片认错
+	var maxL uint8
+	for _, p := range img.Pix {
+		if p > maxL {
+			maxL = p
+		}
+	}
+	hiT := uint8(uint16(maxL) * 4 / 5)
+	if hiT > t {
+		t = hiT
+	}
+	w, h = int32(img.Rect.Dx()), int32(img.Rect.Dy())
+	fg = make([]byte, int(w)*int(h))
+	bright := 0
+	for y := int32(0); y < h; y++ {
+		row := img.Pix[int(y)*img.Stride:]
+		for x := int32(0); x < w; x++ {
+			if row[x] > t {
+				fg[y*w+x] = 1
+				bright++
+			}
+		}
+	}
+	if bright == 0 && t > otsuThreshold(img) {
+		// 高阈值把字全滤掉了（该游戏字号偏暗）：退回 Otsu 阈值再试一次
+		t = otsuThreshold(img)
+		bright = 0
+		for y := int32(0); y < h; y++ {
+			row := img.Pix[int(y)*img.Stride:]
+			for x := int32(0); x < w; x++ {
+				if row[x] > t {
+					fg[y*w+x] = 1
+					bright++
+				} else {
+					fg[y*w+x] = 0
+				}
 			}
 		}
 	}
@@ -343,10 +498,24 @@ func cropGlyph(fg []byte, w, h, x1, x2 int32) glyphSeg {
 }
 
 // scoreGlyph 两个二值字形的相似度（并集交叠率），允许 ±1 像素错位
+// scoreGlyph 两字形的相似度（并集交叠率）。
+// 常规（高差 ≤1）：沿用整体 ±1 位移对齐；
+// 段明显更高（上下粘了背景杂点）：在段内上下滑动模板窗口取最佳。
 func scoreGlyph(seg glyphSeg, tpl glyphTpl) float64 {
-	if abs32(seg.W-tpl.W) > 1 || abs32(seg.H-tpl.H) > 1 {
+	if abs32(seg.W-tpl.W) > 1 {
 		return 0
 	}
+	if abs32(seg.H-tpl.H) <= 1 {
+		return scoreGlyphAligned(seg, tpl)
+	}
+	if seg.H < tpl.H {
+		return 0 // 段比模板矮太多：多半被截断，宁可认不出也不硬配
+	}
+	return scoreGlyphSliding(seg, tpl)
+}
+
+// scoreGlyphAligned 常规相似度：并集取两者最大范围，允许 ±1 像素错位
+func scoreGlyphAligned(seg glyphSeg, tpl glyphTpl) float64 {
 	cw := int32(math.Max(float64(seg.W), float64(tpl.W)))
 	ch := int32(math.Max(float64(seg.H), float64(tpl.H)))
 	best := 0.0
@@ -366,9 +535,40 @@ func scoreGlyph(seg glyphSeg, tpl glyphTpl) float64 {
 				}
 			}
 			if union > 0 {
-				s := float64(inter) / float64(union)
-				if s > best {
+				if s := float64(inter) / float64(union); s > best {
 					best = s
+				}
+			}
+		}
+	}
+	return best
+}
+
+// scoreGlyphSliding 段高明显大于模板时，在段内上下滑动“模板高”的窗口，
+// 让上下粘连的杂点不参与比较，仍按字核形状打分
+func scoreGlyphSliding(seg glyphSeg, tpl glyphTpl) float64 {
+	maxY := seg.H - tpl.H
+	best := 0.0
+	for oy := int32(0); oy <= maxY; oy++ {
+		for dy := int32(-1); dy <= 1; dy++ {
+			for dx := int32(-1); dx <= 1; dx++ {
+				var inter, union int32
+				for y := int32(0); y < tpl.H; y++ {
+					for x := int32(0); x < tpl.W; x++ {
+						a := segBit(seg, x+dx, y+oy+dy)
+						b := tplBit(tpl, x, y)
+						if a || b {
+							union++
+							if a && b {
+								inter++
+							}
+						}
+					}
+				}
+				if union > 0 {
+					if s := float64(inter) / float64(union); s > best {
+						best = s
+					}
 				}
 			}
 		}
@@ -475,8 +675,88 @@ func normalizeGlyphInput(s string) string {
 	}, s)
 }
 
+var lastVisionDump atomic.Int64
+
+// dumpVisionFail 识别失败时把当时截图存到 logs/vision_fail.png（最多 5 秒一张），
+// 用于对照“为什么认不出/认错”，也方便离线复现
+func dumpVisionFail(img *image.Gray) {
+	now := time.Now().Unix()
+	last := lastVisionDump.Load()
+	if now-last < 5 || !lastVisionDump.CompareAndSwap(last, now) {
+		return
+	}
+	dir := filepath.Join(appDataDir(), "logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	path := filepath.Join(dir, "vision_fail.png")
+	f, err := os.Create(path)
+	if err != nil {
+		return
+	}
+	_ = png.Encode(f, img)
+	f.Close()
+	slogf("识别失败截图已保存：%s", path)
+}
+
+// recognizeRegionImage 对截取的坐标区灰度图做识别：
+// 亮核 / Otsu 两种二值化都试，以冒号锚定左右数字段；两种都失败才报错
+func recognizeRegionImage(img *image.Gray, v visionConfig) (x, y int32, text string, err error) {
+	type attempt struct {
+		x, y    int32
+		text    string
+		unknown int
+		parsed  bool
+		colon   bool
+	}
+	eval := func(fg []byte, w, h int32) attempt {
+		segs := splitGlyphs(fg, w, h)
+		at := attempt{}
+		hits := recognizeHits(segs, v.Glyphs)
+		at.text, at.unknown = collectHits(hits)
+		if px, py, ok := parseColonCoords(hits); ok {
+			at.x, at.y, at.parsed, at.colon = px, py, true, true
+		} else if at.unknown == 0 {
+			if px, py, ok := parseCoordText(at.text); ok {
+				at.x, at.y, at.parsed = px, py, true
+			}
+		}
+		return at
+	}
+	fgA, wA, hA := binarizeRegion(img)     // 亮核字（暗底白字为主）
+	fgB, wB, hB := binarizeRegionOtsu(img) // Otsu 少数侧（亮底暗字/面板反光为主）
+	a := eval(fgA, wA, hA)
+	b := eval(fgB, wB, hB)
+	if a.parsed && (a.colon || a.unknown == 0) {
+		return a.x, a.y, a.text, nil
+	}
+	if b.parsed && (b.colon || b.unknown == 0) {
+		slogf("识别：亮核二值化不通过，改用 Otsu 二值化结果")
+		return b.x, b.y, b.text, nil
+	}
+	if a.text == "" && b.text == "" {
+		return 0, 0, "", fmt.Errorf("坐标区里没有切出字形，检查框选位置（对照 logs/vision_fail.png：框要圈全左右两段数字）")
+	}
+	if a.unknown > 0 || b.unknown > 0 {
+		best := a
+		if b.unknown < a.unknown {
+			best = b
+		}
+		miss := v.missingDigits()
+		if miss != "" {
+			return 0, 0, best.text, fmt.Errorf("有 %d 个字形认不出（缺数字模板：%s）", best.unknown, miss)
+		}
+		return 0, 0, best.text, fmt.Errorf("有 %d 个字形认不出：对照 logs/vision_fail.png 检查框是否圈全（右边可能被切）", best.unknown)
+	}
+	txt := a.text
+	if txt == "" {
+		txt = b.text
+	}
+	return 0, 0, txt, fmt.Errorf("识别结果「%s」里没有两段坐标数字：对照 logs/vision_fail.png 检查框是否圈全", txt)
+}
+
 // readScreenCoords 截取已绑定的游戏窗口坐标区并识别出当前 X/Y。
-// 返回的错误带原因，直接用于界面提示。
+// 严格按框选范围截图；识别见 recognizeRegionImage。
 func readScreenCoords(v visionConfig) (x, y int32, text string, err error) {
 	if v.Process == "" && v.Pid == 0 {
 		return 0, 0, "", fmt.Errorf("还没绑定游戏窗口")
@@ -495,22 +775,9 @@ func readScreenCoords(v visionConfig) (x, y int32, text string, err error) {
 	if err != nil {
 		return 0, 0, "", err
 	}
-	fg, w, h := binarizeRegion(img)
-	segs := splitGlyphs(fg, w, h)
-	if len(segs) == 0 {
-		return 0, 0, "", fmt.Errorf("坐标区里没有切出字形，检查框选位置")
+	x, y, text, err = recognizeRegionImage(img, v)
+	if err != nil {
+		dumpVisionFail(img)
 	}
-	text, unknown, _ := recognizeText(segs, v.Glyphs)
-	if unknown > 0 {
-		miss := v.missingDigits()
-		if miss != "" {
-			return 0, 0, text, fmt.Errorf("有 %d 个字形认不出（缺数字模板：%s）", unknown, miss)
-		}
-		return 0, 0, text, fmt.Errorf("有 %d 个字形认不出，换个位置再学一次", unknown)
-	}
-	x, y, ok := parseCoordText(text)
-	if !ok {
-		return 0, 0, text, fmt.Errorf("识别结果「%s」里没有两段坐标数字", text)
-	}
-	return x, y, text, nil
+	return x, y, text, err
 }

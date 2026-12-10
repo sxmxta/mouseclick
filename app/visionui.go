@@ -14,7 +14,11 @@ import (
 // initVisionUI 在脚本面板里创建「走到坐标」专用的控件，平时隐藏
 func (m *TForm1) initVisionUI(parent lcl.IWinControl) {
 	m.BtnVisionPick = m.seqButton(parent, "框选坐标位置", 158, 280, 110, 28, func(lcl.IObject) { m.startRegionPickFlow() })
+	m.BtnVisionPick.SetHint("框选坐标数字所在区域：所有「自动走到坐标」步骤共用这一份（全局设置）")
+	m.BtnVisionPick.SetShowHint(true)
 	m.BtnMoveCalib = m.seqButton(parent, "校准移动", 274, 280, 110, 28, func(lcl.IObject) { m.startMoveCalibration() })
+	m.BtnMoveCalib.SetHint("测量屏幕像素与坐标的换算、角色屏幕位置：所有「自动走到坐标」步骤共用")
+	m.BtnMoveCalib.SetShowHint(true)
 	m.LabelVisionState = m.seqLabel(parent, "", 260, 253, 124)
 	m.LabelVisionState.Font().SetColor(colors.RGBToColor(110, 110, 110))
 	m.LabelVisionState.SetHint("实时识别到的当前坐标（每 0.5 秒刷新）")
@@ -309,10 +313,28 @@ func (m *TForm1) completeRegionPick(info regionPickInfo) {
 		m.showHint("区域已保存，但没切出字形：把框收窄到只剩坐标数字再试一次", true)
 		return
 	}
+	if m.vision.missingDigits() == "" {
+		// 数字模板已齐：框里的地图名等无关字形一律忽略，不再进入逐字学习
+		m.glyphPending = nil
+		m.showNotice("坐标区已保存：识别会以冒号取左右数字，地图名等无关字形自动忽略")
+		return
+	}
+	// 数字还缺：只把“数字大小”的字形拿去学习（中文/图标通常更宽更高），
+	// 避免配对时字数对不上
+	var learnSegs []glyphSeg
+	for _, seg := range segs {
+		if seg.W <= 9 && seg.H <= 14 {
+			learnSegs = append(learnSegs, seg)
+		}
+	}
+	if len(learnSegs) == 0 {
+		learnSegs = segs
+	}
+	m.glyphPending = learnSegs
 	m.hintHoldTill = time.Now().Add(10 * time.Second)
 	cx, cy := ox+rx+w/2, oy+ry+h/2
-	m.openGlyphPrompt(fmt.Sprintf("已切出 %d 个字形：输入游戏里此刻显示的坐标（如 123:456），回车学习", len(segs)), cx, cy)
-	m.showHint(fmt.Sprintf("已切出 %d 个字形：在弹出的置顶小条里输入游戏当前显示的坐标（回车保存）", len(segs)), false)
+	m.openGlyphPrompt(fmt.Sprintf("已切出 %d 个字形：输入游戏里此刻显示的坐标（如 123:456），回车学习", len(learnSegs)), cx, cy)
+	m.showHint(fmt.Sprintf("已切出 %d 个字形：在弹出的置顶小条里输入游戏当前显示的坐标（回车保存）", len(learnSegs)), false)
 }
 
 // ---------- 移动校准 ----------
@@ -347,7 +369,7 @@ func (m *TForm1) onCalibTick() {
 	}
 	m.calibTimer.SetEnabled(false)
 	m.calib = startCalibration(m.vision)
-	slogf("移动校准：开始（3 个方向探针）")
+	slogf("移动校准：开始（4 个方向探针）")
 }
 
 // pollCalibJob 界面定时器轮询校准结果，回到界面线程再改配置

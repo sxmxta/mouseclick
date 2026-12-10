@@ -231,6 +231,26 @@ func (r *runner) loop(stop chan struct{}, done chan struct{}, cfg seqConfig) {
 				return
 			}
 		}
+		// 循环间隔：本轮全部步骤跑完后，等 N 秒再开下一轮（最后一轮直接结束，不等待）
+		if cfg.LoopGapSec > 0 {
+			wait := time.Duration(cfg.LoopGapSec) * time.Second
+			if !r.runDeadline.IsZero() {
+				if rem := time.Until(r.runDeadline); rem < wait {
+					wait = rem
+				}
+			}
+			if wait > 0 {
+				slogf("循环间隔：等待 %d 秒后开始第 %d 轮", cfg.LoopGapSec, loops+1)
+				if code := sleepGuard(stop, wait); code != guardOK {
+					r.setStopReason(code)
+					return
+				}
+			}
+			if !r.runDeadline.IsZero() && time.Now().After(r.runDeadline) {
+				r.stopReason.Store(int32(limitDuration))
+				return
+			}
+		}
 		r.loopNo.Store(int32(loops + 1))
 	}
 }
@@ -257,6 +277,19 @@ func (r *runner) settleCursor(stop <-chan struct{}) bool {
 // execStepGroup 执行一步的全部重复次数，再做整步校验：
 // 送达失败立即停；开了画面校验的步骤（走到坐标除外）在区域无变化时整步重试，仍失败则停。
 func (r *runner) execStepGroup(stop <-chan struct{}, st seqStep, cfg seqConfig, startAt time.Time) bool {
+	// 真实输入：每一步开始前把绑定的目标窗口切到前台并给焦点，
+	// 否则按键/走位会发到别的窗口而不生效
+	if inputRouteCurrent() == routeReal && (r.vision.Process != "" || r.vision.Pid != 0) {
+		h, err := findProcessWindow(r.vision.Process, r.vision.Pid)
+		if err != nil {
+			r.stepFail("激活目标窗口失败：" + err.Error())
+			return false
+		}
+		if !activateWindow(h) {
+			r.stepFail("无法激活目标窗口（被其它窗口挡住或被系统限制）：先点一下游戏窗口再运行")
+			return false
+		}
+	}
 	useVerify := st.Verify && st.Action != actMove
 	if useVerify && inputRouteCurrent() == routeMessage && messageTargetBound() {
 		// 消息模式可能在后台运行，但画面校验只能看屏幕；不前台时就明确拒绝，别白白重试

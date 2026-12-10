@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -57,6 +58,10 @@ var (
 	procGetWindowTextLengthW  = user32DLL.NewProc("GetWindowTextLengthW")
 	procIsWindowVisible       = user32DLL.NewProc("IsWindowVisible")
 	procIsIconic              = user32DLL.NewProc("IsIconic")
+	procSetForegroundWindow   = user32DLL.NewProc("SetForegroundWindow")
+	procShowWindow            = user32DLL.NewProc("ShowWindow")
+	procAttachThreadInput     = user32DLL.NewProc("AttachThreadInput")
+	procGetCurrentThreadId    = kernel32Native.NewProc("GetCurrentThreadId")
 	procGetWindowThreadProcID = user32DLL.NewProc("GetWindowThreadProcessId")
 	procGetClassNameW         = user32DLL.NewProc("GetClassNameW")
 	procGetClientRect         = user32DLL.NewProc("GetClientRect")
@@ -148,6 +153,50 @@ func windowPid(hwnd uintptr) uint32 {
 
 // foregroundIsWindow 目标窗口是否在前台；识别和自动点击前用它兜底，
 // 避免游戏切走后把点击误发到别的窗口
+// activateWindow 把目标窗口切到前台并给焦点。顺序：已在前台直接成功；
+// 最小化先恢复；SetForegroundWindow 重试；仍不行则 AttachThreadInput 附加到
+// 当前前台线程再切（绕过前台锁定限制）。成功与否以最终前台窗口为准。
+func activateWindow(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	isFg := func() bool {
+		fg, _, _ := procGetForegroundWindow.Call()
+		return fg == hwnd
+	}
+	if isFg() {
+		return true
+	}
+	if icon, _, _ := procIsIconic.Call(hwnd); icon != 0 {
+		const swRestore = 9
+		procShowWindow.Call(hwnd, swRestore)
+	}
+	for i := 0; i < 3; i++ {
+		procSetForegroundWindow.Call(hwnd)
+		time.Sleep(80 * time.Millisecond)
+		if isFg() {
+			slogf("已把目标窗口切到前台")
+			return true
+		}
+	}
+	// 前台锁定兜底：临时把本线程输入状态附加到当前前台线程
+	if fg, _, _ := procGetForegroundWindow.Call(); fg != 0 {
+		cur, _, _ := procGetCurrentThreadId.Call()
+		fgTid, _, _ := procGetWindowThreadProcID.Call(fg, 0)
+		if fgTid != 0 && fgTid != cur {
+			if r, _, _ := procAttachThreadInput.Call(cur, fgTid, 1); r != 0 {
+				procSetForegroundWindow.Call(hwnd)
+			}
+			procAttachThreadInput.Call(cur, fgTid, 0)
+			if isFg() {
+				slogf("已把目标窗口切到前台（附带线程输入）")
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func foregroundIsWindow(hwnd uintptr) bool {
 	fg, _, _ := procGetForegroundWindow.Call()
 	if fg == 0 || hwnd == 0 {

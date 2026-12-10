@@ -167,6 +167,7 @@ type seqConfig struct {
 	Steps          []seqStep `json:"steps"`
 	LoopMode       string    `json:"loopMode"` // once / count / forever
 	LoopCount      int       `json:"loopCount"`
+	LoopGapSec     int       `json:"loopGapSec"`     // 每轮之间等多少秒（0 = 立即；最后一轮不等待）
 	MaxDurationSec int       `json:"maxDurationSec"` // 0 = 不限
 	MaxClicks      int       `json:"maxClicks"`      // 0 = 不限
 	StartDelayMs   int       `json:"startDelayMs"`
@@ -189,6 +190,12 @@ func (c seqConfig) normalized() seqConfig {
 	}
 	if c.LoopCount > 10000 {
 		c.LoopCount = 10000
+	}
+	if c.LoopGapSec < 0 {
+		c.LoopGapSec = 0
+	}
+	if c.LoopGapSec > 3600 {
+		c.LoopGapSec = 3600
 	}
 	if c.MaxDurationSec < 0 {
 		c.MaxDurationSec = 0

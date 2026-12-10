@@ -344,37 +344,14 @@ func TestRecognizeTestdataCoords(t *testing.T) {
 		}
 		gray := image.NewGray(src.Bounds())
 		draw.Draw(gray, gray.Bounds(), src, src.Bounds().Min, draw.Src)
-		fg, w, h := binarizeRegion(gray)
-		segs := splitGlyphs(fg, w, h)
-		text, unknown, _ := recognizeText(segs, tpls)
-		x, y, ok := parseCoordText(text)
-		t.Logf("%s: segs=%d text=%q unknown=%d parse=(%d,%d,%v)", e.Name(), len(segs), text, unknown, x, y, ok)
-		if unknown > 0 || !ok {
-			for gy := 0; gy < int(h); gy++ {
-				row := ""
-				for gx := 0; gx < int(w); gx++ {
-					if fg[gy*int(w)+gx] != 0 {
-						row += "#"
-					} else {
-						row += "."
-					}
-				}
-				t.Logf("  bin %2d %s", gy, row)
-			}
-		}
-		for i, seg := range segs {
-			bestCh, bestScore := byte('?'), 0.0
-			for ch, tpl := range tpls {
-				if s := scoreGlyph(seg, tpl); s > bestScore {
-					bestCh, bestScore = ch[0], s
-				}
-			}
-			t.Logf("  seg#%d %dx%d best=%c score=%.2f", i, seg.W, seg.H, bestCh, bestScore)
-		}
+		x, y, text, rerr := recognizeRegionImage(gray, visionConfig{Glyphs: tpls})
+		t.Logf("%s: text=%q parse=(%d,%d) err=%v", e.Name(), text, x, y, rerr)
 		wantX, _ := strconv.Atoi(parts[0])
 		wantY, _ := strconv.Atoi(parts[1])
-		if !ok || int(x) != wantX || int(y) != wantY {
-			t.Errorf("%s: parse=(%d,%d,%v), want (%d,%d)", e.Name(), x, y, ok, wantX, wantY)
+		if rerr != nil || int(x) != wantX || int(y) != wantY {
+			dumpSegDiag(t, "亮核", gray, tpls)
+			dumpSegDiag(t, "Otsu", gray, tpls)
+			t.Errorf("%s: parse=(%d,%d) err=%v, want (%d,%d)", e.Name(), x, y, rerr, wantX, wantY)
 		}
 		checked++
 	}
@@ -425,6 +402,53 @@ func TestNormalizedKeepsNarrowGlyph(t *testing.T) {
 	}
 	if _, ok := n.Glyphs["坏"]; ok {
 		t.Fatal("无效模板应被清掉")
+	}
+}
+
+// dumpSegDiag 识别失败时的切字诊断：打印二值化位图与每段最佳匹配分
+func dumpSegDiag(t *testing.T, mode string, gray *image.Gray, tpls map[string]glyphTpl) {
+	t.Helper()
+	var fg []byte
+	var w, h int32
+	if mode == "亮核" {
+		fg, w, h = binarizeRegion(gray)
+	} else {
+		fg, w, h = binarizeRegionOtsu(gray)
+	}
+	segs := splitGlyphs(fg, w, h)
+	t.Logf("[%s] segs=%d", mode, len(segs))
+	for y := int32(0); y < h; y++ {
+		row := ""
+		for x := int32(0); x < w; x++ {
+			if fg[y*w+x] != 0 {
+				row += "#"
+			} else {
+				row += "."
+			}
+		}
+		t.Logf("  %2d %s", y, row)
+	}
+	for i, seg := range segs {
+		bestCh, bestScore := byte('?'), 0.0
+		for ch, tpl := range tpls {
+			if s := scoreGlyph(seg, tpl); s > bestScore {
+				bestCh, bestScore = ch[0], s
+			}
+		}
+		t.Logf("  [%s] seg#%d %dx%d best=%c score=%.2f", mode, i, seg.W, seg.H, bestCh, bestScore)
+	}
+}
+
+// TestSeqConfigLoopGap 循环间隔归一化：负值归 0，上限 3600，正常值保留
+func TestSeqConfigLoopGap(t *testing.T) {
+	if c := (seqConfig{LoopGapSec: -5}).normalized(); c.LoopGapSec != 0 {
+		t.Fatalf("负值应归 0: %d", c.LoopGapSec)
+	}
+	if c := (seqConfig{LoopGapSec: 999999}).normalized(); c.LoopGapSec != 3600 {
+		t.Fatalf("上限应 3600: %d", c.LoopGapSec)
+	}
+	if c := (seqConfig{LoopGapSec: 42}).normalized(); c.LoopGapSec != 42 {
+		t.Fatalf("正常值应保留: %d", c.LoopGapSec)
 	}
 }
 

@@ -112,6 +112,7 @@ type TForm1 struct {
 	EditMaxDur      lcl.IEdit
 	EditMaxClick    lcl.IEdit
 	EditDelay       lcl.IEdit
+	EditLoopGap     lcl.IEdit
 	BtnStepAdd      lcl.IButton
 	BtnStepApply    lcl.IButton
 	BtnStepDel      lcl.IButton
@@ -148,6 +149,8 @@ type TForm1 struct {
 	LabelMaxClick lcl.ILabel
 	LabelDelay    lcl.ILabel
 	LabelDelayTip lcl.ILabel
+	LabelLoopGap  lcl.ILabel
+	LabelGapSec   lcl.ILabel
 
 	LabelSeqTip lcl.ILabel
 	pickTimer   lcl.ITimer

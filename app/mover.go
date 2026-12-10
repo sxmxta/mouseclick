@@ -9,10 +9,17 @@ import (
 )
 
 const (
-	moveProbePx      = 110 // 校准探针相对锚点的像素偏移
-	moveMaxStepPx    = 180 // 单次点击离角色锚点的最大半径
-	moveClickHoldMs  = 40  // 走位点击按住时长
-	movePollMs       = 220 // 等角色走动的轮询间隔
+	moveProbePx      = 110  // 校准探针相对锚点的像素偏移
+	moveMaxStepPx    = 420  // 单次点击离角色锚点的最大半径（点远一点，减少来回认坐标的次数）
+	moveClickHoldMs  = 40   // 走位点击按住时长
+	movePollMs       = 100  // 兜底点按模式的走动轮询间隔
+	moveHoldTickMs   = 120  // 按住走位：读坐标/换方向档的节拍
+	moveHoldStuckMs  = 1000 // 按住后坐标多久不变就认为被挡
+	moveEscapeTryMs  = 1800 // 卡住后单个方向的试走时长（够它放开跑一段）
+	moveRunDistUnits = 3    // 坐标差大于它用右键「跑」，否则左键「走」微调
+	moveRunBackUnits = 4    // 从「走」回「跑」的滞回（坐标格），避免边界来回换键
+	moveCursorAimPx  = 110  // 光标离角色身体中心约 110 像素
+	moveAimLiftPx    = 24   // 准星围绕“身体中心”而不是脚点：向上抬约 24px，上下方向视觉距离才对称
 	movePollTimeout  = 4500 * time.Millisecond
 	moveMarginPx     = 24 // 点击点离窗口边缘的最小距离
 	calibSleepChunk  = 40 * time.Millisecond
@@ -26,7 +33,7 @@ type calibResult struct {
 	err string
 }
 
-// calibJob 走位校准任务：在 goroutine 里点击游戏地面测 3 个方向的坐标变化，
+// calibJob 走位校准任务：在 goroutine 里点击游戏地面测 4 个方向的坐标变化，
 // 解出「屏幕像素→坐标」矩阵和角色锚点；界面定时器轮询状态并回填结果。
 type calibJob struct {
 	mu      sync.Mutex
@@ -100,7 +107,7 @@ func calibSleep(j *calibJob, d time.Duration) bool {
 	}
 }
 
-// calibrateVision 测 3 个方向的点击位移，解出矩阵与锚点：
+// calibrateVision 测 4 个方向（右、上、左、下）的点击位移，最小二乘解出矩阵与锚点：
 //
 //	d = T*(P - q)，其中 d 是坐标变化、P 是相对初始锚点猜测的像素偏移、q=真实锚点-猜测锚点。
 //	用 d1-d2 和 d1-d3 消掉 q 求 T，再由 d1 求 q。
@@ -126,12 +133,14 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 		{moveProbePx, 0},
 		{0, -moveProbePx},
 		{-moveProbePx, 0},
+		{0, moveProbePx},
 	}
-	var got [3][2]float64
+	dirNames := []string{"右", "上", "左", "下"}
+	var got [4][2]float64
 	prevX, prevY := x0, y0
 	walkBtn := v.moveButton()
 	for i, p := range probes {
-		j.setStatus(fmt.Sprintf("校准 %d/3：点击角色右侧/上方/左侧探针…", i+1))
+		j.setStatus(fmt.Sprintf("校准 %d/4：点击角色%s侧探针…", i+1, dirNames[i]))
 		if !messageModeCanRun() && !foregroundIsWindow(hwnd) {
 			return fail("校准中止：游戏不在前台，请切到游戏窗口再校准")
 		}
@@ -169,40 +178,50 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 		prevX, prevY = nx, ny
 	}
 
-	// delta_i = c_i - c_{i-1}：每次点击单独造成的坐标变化
-	delta1 := got[0]
-	delta2 := [2]float64{got[1][0] - got[0][0], got[1][1] - got[0][1]}
-	delta3 := [2]float64{got[2][0] - got[1][0], got[2][1] - got[1][1]}
-	// T = D * U^-1：D 的两列是 (delta1-delta2)、(delta1-delta3)，U 的两列是 (P1-P2)、(P1-P3)
-	d12 := [2]float64{delta1[0] - delta2[0], delta1[1] - delta2[1]}
-	d13 := [2]float64{delta1[0] - delta3[0], delta1[1] - delta3[1]}
-
-	u11 := float64(probes[0][0] - probes[1][0])
-	u12 := float64(probes[0][0] - probes[2][0])
-	u21 := float64(probes[0][1] - probes[1][1])
-	u22 := float64(probes[0][1] - probes[2][1])
-	detU := u11*u22 - u12*u21
-	if math.Abs(detU) < 1e-9 {
+	// 最小二乘拟合 T：每针 d_i = T*(P_i - q)，用与第一针的差消掉 q：
+	// v_k = got[k]-got[0] = T*u_k，u_k = P_k-P_0；4 针比 3 针多一路约束。
+	// 锚点 q 再对每一针求一次后取平均，压低格子量化带来的锚点误差（就是
+	// “某些方向光标离角色偏近/偏远”的根源）。
+	var a11, a12, a22 float64
+	var b11, b12, b21, b22 float64
+	for k := 1; k < len(probes); k++ {
+		ukx := float64(probes[k][0] - probes[0][0])
+		uky := float64(probes[k][1] - probes[0][1])
+		vkx := got[k][0] - got[0][0]
+		vky := got[k][1] - got[0][1]
+		a11 += ukx * ukx
+		a12 += ukx * uky
+		a22 += uky * uky
+		b11 += vkx * ukx
+		b12 += vkx * uky
+		b21 += vky * ukx
+		b22 += vky * uky
+	}
+	detA := a11*a22 - a12*a12
+	if math.Abs(detA) < 1e-9 {
 		return fail("校准探针异常，请重试")
 	}
-	iu11, iu12 := u22/detU, -u12/detU
-	iu21, iu22 := -u21/detU, u11/detU
-
+	ia11, ia12, ia21, ia22 := a22/detA, -a12/detA, -a12/detA, a11/detA
 	t := [4]float64{
-		d12[0]*iu11 + d13[0]*iu21,
-		d12[0]*iu12 + d13[0]*iu22,
-		d12[1]*iu11 + d13[1]*iu21,
-		d12[1]*iu12 + d13[1]*iu22,
+		b11*ia11 + b12*ia21,
+		b11*ia12 + b12*ia22,
+		b21*ia11 + b22*ia21,
+		b21*ia12 + b22*ia22,
 	}
 	if !matrixSane(t) {
 		return fail("算出的移动比例异常：角色可能被挡住或原地打转，换个开阔位置再校准")
 	}
 
-	// q = P1 - T^-1 * delta1，锚点 = 猜测锚点 + q
+	// q = P_i - T^-1 * d_i（每针各求一次取平均），锚点 = 猜测锚点 + q
 	detT := matrixDet(t)
 	inv := [4]float64{t[3] / detT, -t[1] / detT, -t[2] / detT, t[0] / detT}
-	qx := float64(probes[0][0]) - (inv[0]*delta1[0] + inv[1]*delta1[1])
-	qy := float64(probes[0][1]) - (inv[2]*delta1[0] + inv[3]*delta1[1])
+	var qx, qy float64
+	for k := 0; k < len(probes); k++ {
+		qx += float64(probes[k][0]) - (inv[0]*got[k][0] + inv[1]*got[k][1])
+		qy += float64(probes[k][1]) - (inv[2]*got[k][0] + inv[3]*got[k][1])
+	}
+	qx /= float64(len(probes))
+	qy /= float64(len(probes))
 
 	out := v
 	out.Matrix = t
@@ -306,8 +325,351 @@ func messageModeCanRun() bool {
 
 // ---------- 走到坐标步骤执行 ----------
 
-// execMove 识图闭环走位：读当前坐标 → 算点击偏移 → 点地面 → 复核，直到到位
+// execMove 自动走到坐标入口：真实输入用「连点走位」（不停点地面、实时纠方向，
+// 不等每一段走完），消息模式用逐点模式
 func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
+	v := r.vision
+	if v.Process == "" && v.Pid == 0 {
+		r.moveFail("还没绑定游戏窗口（先在「输入方式」行点『绑定窗口』）")
+		return false
+	}
+	if !v.regionReady() || len(v.Glyphs) == 0 {
+		r.moveFail("坐标区或字形还没准备好（先『框选坐标位置』）")
+		return false
+	}
+	if !v.Calibrated {
+		r.moveFail("还没做移动校准（按『校准移动』）")
+		return false
+	}
+	if !st.hasPos() {
+		r.moveFail("目标坐标无效（X/Y 未设置），先编辑这一步再运行")
+		return false
+	}
+	if inputRouteCurrent() == routeReal {
+		return r.execMoveHold(stop, st, v)
+	}
+	return r.execMoveClick(stop, st)
+}
+
+// execMoveHold 按住走位（真实输入的唯一走位机制）：
+// 坐标差 >3 格按住右键「跑」，≤3 格按住左键「走」；光标始终保持在角色周围
+// 8 方向档位的约 110 像素处（围绕身体中心：脚点上方 24px），每 120ms 按最新坐标纠方向；到位松手复核。
+// 全程不点按、不反复松开，只有换键/到位/卡住重试/中止时才抬键。
+func (r *runner) execMoveHold(stop <-chan struct{}, st seqStep, v visionConfig) bool {
+	tol := st.Param
+	if tol < 0 {
+		tol = 0
+	}
+	tol32 := int32(tol)
+
+	curX, curY, ok0 := r.moveCoordsSettled(stop, v, 20)
+	if !ok0 {
+		return false
+	}
+	timeoutText := "不限"
+	if st.MoveTimeoutSec > 0 {
+		timeoutText = fmt.Sprintf("%ds", st.MoveTimeoutSec)
+	}
+	slogf("自动走到坐标（按住走位）：当前 (%d,%d) → 目标 (%d,%d)，误差±%d，超时=%s", curX, curY, st.X, st.Y, tol, timeoutText)
+	startAt := time.Now()
+	timeout := time.Duration(st.MoveTimeoutSec) * time.Second
+
+	var hwnd uintptr
+	var cw, ch int32
+	held := false
+	holdBtn := btnRight // 远距离默认按住右键跑
+	pressCount := 0     // 按压次数（用于验证是否被中途松开）
+	lowStreak := 0      // 连续两拍“3 格内”才从跑切换到走
+	// 卡住时的 8 方向探测：escTrial=正在试某个方向；escActive=该方向能走、沿它继续绕；
+	// escIdx=当前方向档（0=右，顺时针每档 45°）；escTried=本轮已试方向数
+	escTrial := false
+	escActive := false
+	escIdx := 0
+	escTried := 0
+	var escDeadline time.Time
+	nearStalls := 0 // 目标附近连续卡住次数（走动即清零）
+	var lastSX, lastSY int32
+	lastMoveAt := time.Now()
+	errStreak := 0
+	lastErr := ""
+
+	release := func() bool {
+		if !held {
+			return true
+		}
+		held = false
+		slogf("松开按住键（第 %d 次按压结束）", pressCount)
+		if !pointerUpAt(holdBtn, lastSX, lastSY) {
+			r.moveFail("走位抬起失败：" + injectFailHint())
+			return false
+		}
+		return true
+	}
+	defer func() {
+		if held {
+			pointerUpAt(holdBtn, lastSX, lastSY)
+		}
+	}()
+
+	// 光标离角色身体中心约 110 像素（脚点上方 24px）；8 方向取整带滞回：方向没偏出半档 + 余量就不换档，
+	// 防止目标方向在档位边界附近抖动时鼠标左右乱跳
+	var lastDirK float64 = math.NaN()
+	aimPoint := func(px, py, distPx float64) (int32, int32, float64, bool) {
+		aim := distPx
+		if aim > moveCursorAimPx {
+			aim = moveCursorAimPx
+		}
+		ux, uy := 1.0, 0.0
+		if distPx > 0 {
+			ux, uy = px/distPx, py/distPx
+		}
+		step := math.Pi / 4
+		var k float64
+		if escTrial || escActive {
+			k = float64(escIdx) * step // 绕行：绝对方向档，不看目标
+		} else {
+			k = math.Round(math.Atan2(uy, ux)/step) * step
+		}
+		if !math.IsNaN(lastDirK) {
+			d := math.Abs(math.Atan2(math.Sin(k-lastDirK), math.Cos(k-lastDirK)))
+			if d < step*1.15 {
+				k = lastDirK // 没明显偏出当前档位：保持不动，避免来回跳
+			}
+		}
+		lastDirK = k
+		cx := v.AnchorX + math.Cos(k)*aim
+		cy := v.AnchorY - moveAimLiftPx + math.Sin(k)*aim
+		cx = math.Max(moveMarginPx, math.Min(float64(cw-moveMarginPx), cx))
+		cy = math.Max(moveMarginPx, math.Min(float64(ch-moveMarginPx), cy))
+		return int32(math.Round(cx)), int32(math.Round(cy)), k, true
+	}
+
+	for iter := 0; ; iter++ {
+		if timeout > 0 && time.Since(startAt) >= timeout {
+			release()
+			r.moveFail(fmt.Sprintf("超过 %d 秒仍未到达：当前 (%d,%d)，目标 (%d,%d)", st.MoveTimeoutSec, curX, curY, st.X, st.Y))
+			return false
+		}
+		if !r.runDeadline.IsZero() && time.Now().After(r.runDeadline) {
+			release()
+			r.stopReason.Store(int32(limitDuration))
+			return false
+		}
+		if code := stopCode(stop); code != guardOK {
+			release()
+			r.setStopReason(code)
+			return false
+		}
+		if iter%8 == 0 || hwnd == 0 {
+			h, err := findProcessWindow(v.Process, v.Pid)
+			if err != nil {
+				release()
+				r.moveFail(err.Error())
+				return false
+			}
+			hwnd = h
+			if !messageModeCanRun() && !foregroundIsWindow(hwnd) {
+				release()
+				r.moveFail("游戏不在前台，自动走到坐标中止（避免把点击发给别的窗口）")
+				return false
+			}
+			w, hh, okc := clientSize(hwnd)
+			if !okc {
+				release()
+				r.moveFail("游戏窗口消失了")
+				return false
+			}
+			cw, ch = w, hh
+		}
+		x, y, _, err := readScreenCoords(v)
+		if err == nil {
+			errStreak = 0
+			if x != curX || y != curY {
+				curX, curY = x, y
+				lastMoveAt = time.Now()
+				nearStalls = 0
+				if escTrial {
+					// 试探方向能走：锁定这个方向继续绕，直到它也走不动
+					escTrial = false
+					escActive = true
+					slogf("方向 %d° 通了，沿该方向继续绕行", escIdx*45)
+				}
+			}
+		} else {
+			errStreak++
+			lastErr = err.Error()
+			if errStreak > 50 {
+				release()
+				r.moveFail(lastErr)
+				return false
+			}
+		}
+		dx := float64(st.X - curX)
+		dy := float64(st.Y - curY)
+		if abs32(st.X-curX) <= tol32 && abs32(st.Y-curY) <= tol32 {
+			if !release() {
+				return false
+			}
+			if code := sleepGuard(stop, 400*time.Millisecond); code != guardOK {
+				r.setStopReason(code)
+				return false
+			}
+			nx, ny, okc := r.moveCoordsSettled(stop, v, 8)
+			if !okc {
+				return false
+			}
+			if abs32(st.X-nx) <= tol32 && abs32(st.Y-ny) <= tol32 {
+				slogf("自动走到坐标完成：已到达 (%d,%d)", st.X, st.Y)
+				r.setMoveInfo(fmt.Sprintf("已到达 (%d,%d)", st.X, st.Y))
+				r.clickCnt.Add(1)
+				return true
+			}
+			curX, curY = nx, ny
+			lastMoveAt = time.Now()
+			continue
+		}
+		px, py, okm := v.worldToScreen(dx, dy)
+		if !okm {
+			release()
+			r.moveFail("移动校准数据无效，请重新校准")
+			return false
+		}
+		// 换键距离：X、Y 一起算（欧氏距离）。连续两拍确认才从跑切到走，
+		// 避免一次误读把整段远路锁成走路；回到 4 格外立即恢复跑。
+		cdist := math.Hypot(dx, dy)
+		if cdist <= float64(moveRunDistUnits) {
+			lowStreak++
+		} else {
+			lowStreak = 0
+		}
+		desired := btnRight
+		if held && holdBtn == btnLeft {
+			if cdist <= moveRunBackUnits {
+				desired = btnLeft
+			}
+		} else if lowStreak >= 2 {
+			desired = btnLeft
+		}
+		if held && holdBtn != desired {
+			if !release() {
+				return false
+			}
+		}
+		stuck := false
+		if held {
+			if escTrial {
+				stuck = time.Now().After(escDeadline) // 试走给足时间，超时才算不通
+			} else {
+				stuck = time.Since(lastMoveAt) >= moveHoldStuckMs
+			}
+		}
+		if stuck {
+			release()
+			switch {
+			case escTrial:
+				// 该方向试走超时仍没动：换下一档
+				escTried++
+				if escTried >= 8 {
+					if abs32(st.X-curX) <= 1 && abs32(st.Y-curY) <= 1 {
+						slogf("自动走到坐标完成：已到目标附近，当前 (%d,%d)，目标 (%d,%d)（八个方向都被挡）", curX, curY, st.X, st.Y)
+						r.setMoveInfo(fmt.Sprintf("已到达附近 (%d,%d)", curX, curY))
+						r.clickCnt.Add(1)
+						return true
+					}
+					r.moveFail("八个方向都走不动：角色周围被挡住了，换个位置或挪开障碍再试")
+					return false
+				}
+				escIdx = (escIdx + 1) % 8
+				escDeadline = time.Now().Add(moveEscapeTryMs)
+				lastDirK = math.NaN()
+				slogf("该方向不通，改试下一个方向 %d°", escIdx*45)
+			case escActive:
+				// 这条绕行路走到头了：回目标方向重新判断
+				escActive = false
+				lastDirK = math.NaN()
+				slogf("绕行方向走不动了，回到目标方向")
+			default:
+				nearStalls++
+				if cdist <= float64(moveRunDistUnits)+1 && nearStalls >= 3 &&
+					abs32(st.X-curX) <= 1 && abs32(st.Y-curY) <= 1 {
+					slogf("自动走到坐标完成：已到目标附近，当前 (%d,%d)，目标 (%d,%d)（附近被挡）", curX, curY, st.X, st.Y)
+					r.setMoveInfo(fmt.Sprintf("已到达附近 (%d,%d)", curX, curY))
+					r.clickCnt.Add(1)
+					return true
+				}
+				step := math.Pi / 4
+				tgtIdx := int(math.Round(math.Atan2(py, px) / step))
+				escIdx = (((tgtIdx%8)+8)%8 + 1) % 8
+				escTrial = true
+				escTried = 0
+				escDeadline = time.Now().Add(moveEscapeTryMs)
+				lastDirK = math.NaN()
+				slogf("被挡住：开始 8 方向探测，先试 %d°（每个方向最多试 1.8 秒）", escIdx*45)
+			}
+			if code := sleepGuard(stop, 150*time.Millisecond); code != guardOK {
+				r.setStopReason(code)
+				return false
+			}
+			lastMoveAt = time.Now()
+			continue
+		}
+		mode := "跑"
+		if desired == btnLeft {
+			mode = "走"
+		}
+		cx, cy, dirK, okp := aimPoint(px, py, math.Hypot(px, py))
+		if !okp {
+			release()
+			r.moveFail("移动校准数据无效，请重新校准")
+			return false
+		}
+		sx, sy, okc := clientToScreenPoint(hwnd, cx, cy)
+		if !okc {
+			release()
+			r.moveFail("窗口位置取不到")
+			return false
+		}
+		if !held {
+			pointerMoveTo(sx, sy)
+			if code := sleepGuard(stop, cursorSettleDelay); code != guardOK {
+				r.setStopReason(code)
+				return false
+			}
+			if !pointerDownAt(desired, sx, sy) {
+				r.moveFail("走位按住失败：" + injectFailHint())
+				return false
+			}
+			held = true
+			holdBtn = desired
+			pressCount++
+			lastSX, lastSY = sx, sy
+			lastMoveAt = time.Now()
+			slogf("开始按住%s（第 %d 次）：当前 (%d,%d) → 目标 (%d,%d)", mode, pressCount, curX, curY, st.X, st.Y)
+		} else {
+			// 每拍先归位到 110px 准星（身体中心），再推 4px 真实鼠标移动：
+			// 8 个方向的鼠标距离都稳定在 110~114px；真实输入流里是连续向前推
+			setCursorPos(sx, sy)
+			rdx := int32(math.Round(math.Cos(dirK) * 4))
+			rdy := int32(math.Round(math.Sin(dirK) * 4))
+			if rdx == 0 && rdy == 0 {
+				rdx = 1
+			}
+			if !moveMouseRelative(rdx, rdy) {
+				pointerMoveTo(sx, sy) // 注入失败才退回直接定位
+			}
+			lastSX, lastSY = sx, sy
+		}
+		r.setMoveInfo(fmt.Sprintf("按住%s#%d：当前 (%d,%d) → 目标 (%d,%d)", mode, pressCount, curX, curY, st.X, st.Y))
+		if code := sleepGuard(stop, moveHoldTickMs*time.Millisecond); code != guardOK {
+			release()
+			r.setStopReason(code)
+			return false
+		}
+	}
+}
+
+// execMoveClick 点按走位（消息模式）：读坐标 → 点地面 → 等变化 → 复核，直到到位
+func (r *runner) execMoveClick(stop <-chan struct{}, st seqStep) bool {
 	v := r.vision
 	if v.Process == "" && v.Pid == 0 {
 		r.moveFail("还没绑定游戏窗口（先在「输入方式」行点『绑定窗口』）")
@@ -512,7 +874,7 @@ func (r *runner) moveCoordsSettled(stop <-chan struct{}, v visionConfig, attempt
 	if lastErr == "" {
 		lastErr = "读不到当前坐标"
 	}
-	r.moveFail("自动走到坐标失败：" + lastErr)
+	r.moveFail(lastErr)
 	return 0, 0, false
 }
 

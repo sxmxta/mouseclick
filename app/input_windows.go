@@ -3,6 +3,7 @@
 package app
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -13,6 +14,7 @@ import (
 
 // SendInput 鼠标事件标志（WinUser.h）
 const (
+	mouseEventMove       = 0x0001
 	mouseEventLeftDown   = 0x0002
 	mouseEventLeftUp     = 0x0004
 	mouseEventRightDown  = 0x0008
@@ -99,6 +101,19 @@ func sendMouseData(flags uint32, data uint32) bool {
 	in.typ = inputMouse
 	in.mi.flags = flags
 	in.mi.mouseData = data
+	n, _, _ := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	return n == 1
+}
+
+// moveMouseRelative 注入一次相对鼠标移动。它进入系统真实输入流（Raw Input /
+// DirectInput 客户端才能感知“鼠标在动”），按住走位用它持续推动鼠标转向；
+// SetCursorPos 只改坐标、不产生输入事件，这类客户端看不到。
+func moveMouseRelative(dx, dy int32) bool {
+	var in input
+	in.typ = inputMouse
+	in.mi.dx = dx
+	in.mi.dy = dy
+	in.mi.flags = mouseEventMove
 	n, _, _ := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	return n == 1
 }
@@ -506,8 +521,14 @@ func postKeyMessage(vk uint32, up bool) bool {
 		return false
 	}
 	if !up && !msgCtrlHeld.Load() && !msgAltHeld.Load() {
-		if ch, ok := keyMessageChar(vk, msgShiftHeld.Load()); ok {
-			procPostMessageW.Call(h, 0x0102 /*WM_CHAR*/, uintptr(ch), 1)
+		// WM_CHAR 只补给真正的编辑框（记事本/输入框类）；发给游戏窗口时
+		// 会和 WM_KEYDOWN 构成一次按键两条消息，导致游戏里动作触发两次
+		cls := windowClassName(h)
+		isEdit := cls == "Edit" || strings.HasPrefix(cls, "RichEdit") || strings.HasPrefix(cls, "RICHEDIT")
+		if isEdit {
+			if ch, ok := keyMessageChar(vk, msgShiftHeld.Load()); ok {
+				procPostMessageW.Call(h, 0x0102 /*WM_CHAR*/, uintptr(ch), 1)
+			}
 		}
 	}
 	return true
