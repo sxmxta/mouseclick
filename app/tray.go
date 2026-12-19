@@ -81,6 +81,8 @@ func (m *TForm1) hideMainWindow() {
 	if m.HelpForm != nil {
 		m.HelpForm.Hide()
 	}
+	m.hideOCRConditionSettings()
+	m.hideOCREngineSettings()
 	m.Hide()
 	m.updateTrayMenu()
 }
@@ -94,6 +96,9 @@ func (m *TForm1) releaseRuntime() {
 	m.runtimeReleased = true
 	m.cancelCalib()
 	m.abortGlyphLearning()
+	m.hideOCRConditionSettings()
+	m.hideOCREngineSettings()
+	cancelPickRegionOverlay()
 	m.persistSequence() // commit 当前编辑并写入配置缓存，flush 才会落盘最新步骤
 	m.cfg.flush()
 	m.engine.stop()

@@ -116,6 +116,22 @@ func hotkeyHookProc(nCode, wParam, lParam uintptr) uintptr {
 
 // handleHotkeyEvent 匹配启停 / 录制热键，返回 true 表示吞掉该按键（不再传给游戏）
 func handleHotkeyEvent(msg uint32, ev *kbdllHook) bool {
+	// OCR 框选遮罩激活期间（以及刚结束的短暂宽限期）：
+	// 只吞掉启停 / 录制热键，避免误触开始连点；
+	// Esc / Enter 等其它按键必须放行给遮罩窗口自己处理（Esc 取消、Enter 确认）。
+	if ocrOverlayInputBlocked() || ocrOverlayHotkeySuppressed() {
+		if ev.vkCode == vkEscape {
+			if msg == wmKeyUp || msg == wmSysKeyUp {
+				escDown.Store(false)
+			}
+			return false
+		}
+		hotkeyMu.Lock()
+		bound, _ := matchHotkey(ev.vkCode, currentModMask())
+		hotkeyMu.Unlock()
+		return bound != nil
+	}
+
 	// Esc 只跟踪状态、不吞掉，让连点 / 脚本的急停仍然由物理 Esc 触发
 	if ev.vkCode == vkEscape {
 		switch msg {

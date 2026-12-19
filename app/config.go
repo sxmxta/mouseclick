@@ -33,10 +33,225 @@ type appConfig struct {
 	LockY          int32  `json:"lockY"`
 	CloseToTray    bool   `json:"closeToTray"` // 点击窗口 X 时隐藏到托盘；否则退出
 
-	InputMode        string       `json:"inputMode"`        // real=真实注入 / message=窗口消息
-	RecordHideWindow bool         `json:"recordHideWindow"` // 录制时是否把窗口最小化隐藏
-	Sequence         seqConfig    `json:"sequence"`         // 脚本（序列）模式
-	Vision           visionConfig `json:"vision"`           // 识图走到坐标的绑定窗口 / 坐标区 / 字形 / 校准
+	InputMode        string             `json:"inputMode"`        // real=真实注入 / message=窗口消息
+	RecordHideWindow bool               `json:"recordHideWindow"` // 录制时是否把窗口最小化隐藏
+	Sequence         seqConfig          `json:"sequence"`         // 脚本（序列）模式
+	Vision           visionConfig       `json:"vision"`           // 识图走到坐标的绑定窗口 / 坐标区 / 字形 / 校准
+	OCRRegions       []ocrRegion        `json:"ocrRegions,omitempty"`
+	OCRCondition     ocrConditionConfig `json:"ocrCondition"`
+	OCR              ocrEngineSettings  `json:"ocr"`
+}
+
+// OCR 引擎参数的 UI/配置取值范围（config.normalized 与设置窗口共用）。
+const (
+	ocrEngineThreadsMax   = 64
+	ocrEngineMaxSideMin   = 320
+	ocrEngineMaxSideMax   = 2560
+	ocrEngineDetThreshMin = 0.01
+	ocrEngineDetThreshMax = 1.0
+	ocrEngineDetBoxMin    = 0.01
+	ocrEngineDetBoxMax    = 1.0
+	ocrEngineUnclipMin    = 0.5
+	ocrEngineUnclipMax    = 3.0
+	ocrEngineMinAreaMin   = 1
+	ocrEngineMinAreaMax   = 10000
+	ocrEngineMinSideMin   = 1
+	ocrEngineMinSideMax   = 100
+	ocrEngineRecWidthMin  = 320
+	ocrEngineRecWidthMax  = 8000
+)
+
+// OCR 识别档位：界面只暴露这几个预设，具体参数由 applyOCRTier 填入。
+const (
+	ocrTierSpeed     = "speed"
+	ocrTierStandard  = "standard"
+	ocrTierAccuracy  = "accuracy"
+	ocrTierSmallText = "smalltext"
+	ocrTierCustom    = "custom"
+)
+
+var (
+	ocrTierValues       = []string{ocrTierSpeed, ocrTierStandard, ocrTierAccuracy, ocrTierSmallText, ocrTierCustom}
+	ocrTierLabels       = []string{"速度优先", "标准", "高精度", "小字增强", "自定义"}
+	ocrTierDescriptions = []string{
+		"速度优先：检测 640，适合大字/清晰区域，最快；小字可能漏检。",
+		"标准：检测 960，默认的速度/精度平衡，推荐先用这个。",
+		"高精度：检测 1280，适合小字或密集文字，比标准慢一些。",
+		"小字增强：检测 1600，最小字最稳，速度最慢。",
+		"自定义：使用配置文件中的参数；普通使用建议选其它档位。",
+	}
+)
+
+func ocrTierIndex(tier string) int {
+	tier = strings.ToLower(strings.TrimSpace(tier))
+	for i, v := range ocrTierValues {
+		if v == tier {
+			return i
+		}
+	}
+	return 1 // 默认标准
+}
+
+func ocrTierLabel(tier string) string {
+	i := ocrTierIndex(tier)
+	if i >= 0 && i < len(ocrTierLabels) {
+		return ocrTierLabels[i]
+	}
+	return ocrTierLabels[1]
+}
+
+func ocrTierDescription(tier string) string {
+	i := ocrTierIndex(tier)
+	if i >= 0 && i < len(ocrTierDescriptions) {
+		return ocrTierDescriptions[i]
+	}
+	return ocrTierDescriptions[1]
+}
+
+// applyOCRTier 把档位对应的参数填入设置；custom 保持原值。
+func (s ocrEngineSettings) applyOCRTier() ocrEngineSettings {
+	switch strings.ToLower(strings.TrimSpace(s.Tier)) {
+	case ocrTierSpeed:
+		s.Threads = 0
+		s.MaxSideLen = 640
+		s.DetThreshold = 0.25
+		s.DetBoxThresh = 0.50
+		s.DetUnclipRatio = 1.3
+		s.DetMinBoxArea = ocrDefaultDetMinArea
+		s.DetMinBoxSide = ocrDefaultDetMinSide
+		s.RecMaxWidth = 1600
+	case ocrTierAccuracy:
+		s.Threads = 4
+		s.MaxSideLen = 1280
+		s.DetThreshold = 0.15
+		s.DetBoxThresh = 0.35
+		s.DetUnclipRatio = 1.6
+		s.DetMinBoxArea = 6
+		s.DetMinBoxSide = 2
+		s.RecMaxWidth = 3200
+	case ocrTierSmallText:
+		s.Threads = 4
+		s.MaxSideLen = 1600
+		s.DetThreshold = 0.12
+		s.DetBoxThresh = 0.30
+		s.DetUnclipRatio = 1.8
+		s.DetMinBoxArea = 4
+		s.DetMinBoxSide = 2
+		s.RecMaxWidth = 4000
+	case ocrTierCustom:
+		// 保留配置里的自定义值
+	default:
+		s.Tier = ocrTierStandard
+		s.Threads = 0
+		s.MaxSideLen = ocrDefaultMaxSideLen
+		s.DetThreshold = float64(ocrDefaultDetThreshold)
+		s.DetBoxThresh = float64(ocrDefaultDetBoxThresh)
+		s.DetUnclipRatio = float64(ocrDefaultDetUnclip)
+		s.DetMinBoxArea = ocrDefaultDetMinArea
+		s.DetMinBoxSide = ocrDefaultDetMinSide
+		s.RecMaxWidth = ocrDefaultRecMaxWidth
+	}
+	return s
+}
+
+// ocrEngineSettings 是 OCR 引擎的性能/精度/GPU 设置。
+// 它只影响本机 OCR 引擎，不写入脚本配置；模型目录固定使用默认的 mouseclick/ocr，
+// 与 CPU/GPU 共用同一套 det.onnx / rec.onnx / 字典。
+type ocrEngineSettings struct {
+	Tier           string  `json:"tier,omitempty"` // speed / standard / accuracy / smalltext / custom
+	Threads        int     `json:"threads"`        // 0=ONNX Runtime 默认
+	MaxSideLen     int     `json:"maxSideLen"`     // 检测输入最长边
+	DetThreshold   float64 `json:"detThreshold"`   // 检测概率图二值化阈值
+	DetBoxThresh   float64 `json:"detBoxThresh"`   // 候选框平均概率阈值
+	DetUnclipRatio float64 `json:"detUnclipRatio"` // DB 框扩张比例
+	DetMinBoxArea  int     `json:"detMinBoxArea"`  // 候选连通域最小面积
+	DetMinBoxSide  int     `json:"detMinBoxSide"`  // 候选框最小边
+	RecMaxWidth    int     `json:"recMaxWidth"`    // 识别输入最大宽度
+	RuntimePath    string  `json:"runtimePath,omitempty"`
+	UseGPU         bool    `json:"useGpu"`
+}
+
+func defaultOCREngineSettings() ocrEngineSettings {
+	s := ocrEngineSettings{Tier: ocrTierStandard}
+	return s.applyOCRTier()
+}
+
+func ocrEngineClampFloat(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func (s ocrEngineSettings) normalized() ocrEngineSettings {
+	s.Tier = strings.ToLower(strings.TrimSpace(s.Tier))
+	if s.Tier == "" {
+		s.Tier = ocrTierStandard
+	}
+	validTier := false
+	for _, v := range ocrTierValues {
+		if v == s.Tier {
+			validTier = true
+			break
+		}
+	}
+	if !validTier {
+		s.Tier = ocrTierStandard
+	}
+	s = s.applyOCRTier()
+	s.Threads = ocrClampInt(s.Threads, 0, ocrEngineThreadsMax)
+	if s.MaxSideLen <= 0 {
+		s.MaxSideLen = ocrDefaultMaxSideLen
+	}
+	s.MaxSideLen = ocrClampInt(s.MaxSideLen, ocrEngineMaxSideMin, ocrEngineMaxSideMax)
+	if s.DetThreshold <= 0 {
+		s.DetThreshold = float64(ocrDefaultDetThreshold)
+	}
+	s.DetThreshold = ocrEngineClampFloat(s.DetThreshold, ocrEngineDetThreshMin, ocrEngineDetThreshMax)
+	if s.DetBoxThresh <= 0 {
+		s.DetBoxThresh = float64(ocrDefaultDetBoxThresh)
+	}
+	s.DetBoxThresh = ocrEngineClampFloat(s.DetBoxThresh, ocrEngineDetBoxMin, ocrEngineDetBoxMax)
+	if s.DetUnclipRatio <= 0 {
+		s.DetUnclipRatio = float64(ocrDefaultDetUnclip)
+	}
+	s.DetUnclipRatio = ocrEngineClampFloat(s.DetUnclipRatio, ocrEngineUnclipMin, ocrEngineUnclipMax)
+	if s.DetMinBoxArea <= 0 {
+		s.DetMinBoxArea = ocrDefaultDetMinArea
+	}
+	s.DetMinBoxArea = ocrClampInt(s.DetMinBoxArea, ocrEngineMinAreaMin, ocrEngineMinAreaMax)
+	if s.DetMinBoxSide <= 0 {
+		s.DetMinBoxSide = ocrDefaultDetMinSide
+	}
+	s.DetMinBoxSide = ocrClampInt(s.DetMinBoxSide, ocrEngineMinSideMin, ocrEngineMinSideMax)
+	if s.RecMaxWidth <= 0 {
+		s.RecMaxWidth = ocrDefaultRecMaxWidth
+	}
+	s.RecMaxWidth = ocrClampInt(s.RecMaxWidth, ocrEngineRecWidthMin, ocrEngineRecWidthMax)
+	s.RuntimePath = strings.TrimSpace(s.RuntimePath)
+	return s
+}
+
+func (s ocrEngineSettings) toOCRConfig() OCRConfig {
+	runtimePath := s.RuntimePath
+	if !s.UseGPU {
+		runtimePath = "" // 不用 GPU 时回到内嵌 CPU 运行时，避免无谓加载大的 DirectML 运行库
+	}
+	return OCRConfig{
+		RuntimePath:    runtimePath,
+		Threads:        s.Threads,
+		MaxSideLen:     s.MaxSideLen,
+		DetThreshold:   float32(s.DetThreshold),
+		DetBoxThresh:   float32(s.DetBoxThresh),
+		DetUnclipRatio: float32(s.DetUnclipRatio),
+		DetMinBoxArea:  s.DetMinBoxArea,
+		DetMinBoxSide:  s.DetMinBoxSide,
+		RecMaxWidth:    s.RecMaxWidth,
+		UseDirectML:    s.UseGPU,
+	}
 }
 
 func defaultConfig() appConfig {
@@ -51,6 +266,8 @@ func defaultConfig() appConfig {
 		InputMode:        inputModeReal,
 		RecordHideWindow: true,
 		Sequence:         defaultSeqConfig(),
+		OCRCondition:     defaultOCRConditionConfig(),
+		OCR:              defaultOCREngineSettings(),
 	}
 }
 
@@ -148,6 +365,9 @@ func (c appConfig) normalized() appConfig {
 	}
 	c.Sequence = c.Sequence.normalized()
 	c.Vision = c.Vision.normalized()
+	c.OCRRegions = normalizeOCRRegions(c.OCRRegions)
+	c.OCRCondition = c.OCRCondition.normalized()
+	c.OCR = c.OCR.normalized()
 	if c.InputMode != inputModeMessage {
 		c.InputMode = inputModeReal
 	}

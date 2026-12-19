@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,6 +41,40 @@ const (
 	maxDoubleInterval = 1000 // 双击组间隔上限，毫秒
 )
 
+// OCR 条件停止原因（只用于自然停止；手动停止沿用现有提示）。
+type ocrCondStopKind int
+
+const (
+	ocrCondStopNone ocrCondStopKind = iota
+	ocrCondStopMatched
+	ocrCondStopFailed
+)
+
+// ocrConditionRunStatus 是连点运行期间给界面轮询的 OCR 条件状态快照。
+type ocrConditionRunStatus struct {
+	Enabled       bool
+	Running       bool
+	Phase         ocrConditionPhase
+	HasEval       bool
+	Passed        int
+	Total         int
+	Failures      []string
+	Matches       []string
+	EmptyOCR      bool
+	StopKind      ocrCondStopKind
+	FailureReason string
+}
+
+// ocrConditionStart 是开始连点时交给 clicker 的条件快照；
+// capture / recognize / sleep 为空时使用生产实现，测试可注入假依赖。
+type ocrConditionStart struct {
+	cfg       ocrConditionConfig
+	region    ocrRegion
+	capture   ocrCaptureFunc
+	recognize ocrRecognizeFunc
+	sleep     ocrSleepFunc
+}
+
 // clicker 连点引擎：配置由 UI 线程写入，点击循环在独立 goroutine 中运行
 type clicker struct {
 	mu             sync.Mutex
@@ -55,6 +91,14 @@ type clicker struct {
 	double         atomic.Bool
 	doubleGap      atomic.Int64 // 双击两次点击之间的间隔，纳秒
 	doubleInterval atomic.Int64 // 双击每组结束后的等待，纳秒
+
+	condCheck  *ocrConditionChecker // 仅在单点模式启用条件时非空
+	statusMu   sync.Mutex
+	condStatus ocrConditionRunStatus
+
+	// 测试钩子：生产路径保持零值
+	clickFn func(stop <-chan struct{}) bool
+	armWait time.Duration
 }
 
 func (c *clicker) init(rate int) {
@@ -64,6 +108,12 @@ func (c *clicker) init(rate int) {
 	c.double.Store(false)
 	c.setDoubleGap(defaultDoubleGap)
 	c.setDoubleInterval(defaultDoubleInterval)
+	c.condCheck = nil
+	c.clickFn = nil
+	c.armWait = 0
+	c.statusMu.Lock()
+	c.condStatus = ocrConditionRunStatus{}
+	c.statusMu.Unlock()
 }
 
 func (c *clicker) setRate(rate int) {
@@ -127,6 +177,20 @@ func (c *clicker) clicks() int64 {
 
 // start 开始连点；已在运行时直接返回
 func (c *clicker) start() bool {
+	return c.startWithOCR(nil)
+}
+
+// startWithOCR 开始连点；req 非空且已启用时，每轮点击后严格串行执行 OCR 条件检查。
+func (c *clicker) startWithOCR(req *ocrConditionStart) bool {
+	var checker *ocrConditionChecker
+	if req != nil && req.cfg.Enabled {
+		checker = newOCRConditionChecker(req.cfg, req.region, req.capture, req.recognize)
+		if req.sleep != nil {
+			checker.sleep = req.sleep
+		}
+		checker.onPhase = func(p ocrConditionPhase) { c.setCondPhase(p) }
+	}
+
 	c.mu.Lock()
 	if c.active {
 		c.mu.Unlock()
@@ -135,9 +199,11 @@ func (c *clicker) start() bool {
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	c.stopCh, c.doneCh = stop, done
+	c.condCheck = checker
 	c.active = true
 	c.clickCount.Store(0)
 	c.stateVal.Store(int32(stateArming))
+	c.resetCondStatus(checker != nil)
 	c.mu.Unlock()
 
 	enableHighResTimer()
@@ -165,12 +231,17 @@ func (c *clicker) stop() {
 	}
 	disableHighResTimer()
 	c.stateVal.Store(int32(stateStopped))
+	c.markCondManualStop()
 }
 
 func (c *clicker) loop(stop, done chan struct{}) {
 	defer close(done)
 
-	arm := time.NewTimer(armDelay)
+	armWait := c.armWait
+	if armWait <= 0 {
+		armWait = armDelay
+	}
+	arm := time.NewTimer(armWait)
 	select {
 	case <-stop:
 		arm.Stop()
@@ -181,19 +252,34 @@ func (c *clicker) loop(stop, done chan struct{}) {
 
 	c.stateVal.Store(int32(stateRunning))
 	next := time.Now()
+	cond := c.condCheck
+	lastCondLog := ""
 
 	for {
 		select {
 		case <-stop:
+			if cond != nil {
+				cond.reset()
+				c.markCondManualStop()
+			}
 			c.stateVal.Store(int32(stateStopped))
 			return
 		default:
 		}
 
-		if !c.clickOnce(stop) {
+		click := c.clickOnce
+		if c.clickFn != nil {
+			click = c.clickFn
+		}
+		if !click(stop) {
+			if cond != nil {
+				cond.reset()
+				c.markCondManualStop()
+			}
 			c.stateVal.Store(int32(stateStopped))
 			return
 		}
+		clickDone := time.Now()
 
 		if c.double.Load() {
 			// 双击模式：第二下紧跟上，然后等待组间隔
@@ -201,7 +287,7 @@ func (c *clicker) loop(stop, done chan struct{}) {
 				c.stateVal.Store(int32(stateStopped))
 				return
 			}
-			if !c.clickOnce(stop) {
+			if !click(stop) {
 				c.stateVal.Store(int32(stateStopped))
 				return
 			}
@@ -210,6 +296,61 @@ func (c *clicker) loop(stop, done chan struct{}) {
 				return
 			}
 			next = time.Now()
+			continue
+		}
+
+		if cond != nil {
+			// 严格串行：点击完成 → 条件检查全部结束 → 才允许下一次点击。
+			// 原点击间隔作为最早下一次时间；检查耗时超出间隔时立即顺延点击。
+			nextEarliest := clickDone.Add(time.Duration(c.interv.Load()))
+			res := cond.Check(stop)
+			c.setCondPhase(ocrCondPhaseIdle)
+
+			if res.Outcome == ocrCheckCanceled || ocrCheckStopped(stop) {
+				cond.reset()
+				c.markCondManualStop()
+				c.stateVal.Store(int32(stateStopped))
+				return
+			}
+
+			switch res.Outcome {
+			case ocrCheckMatched:
+				c.applyCondResult(res)
+				details := strings.Join(res.Eval.Matches, "；")
+				if details == "" {
+					details = "全部规则满足"
+				}
+				slogf("OCR 条件已满足，停止连点：%s（已点击 %d 次）", details, c.clicks())
+				cond.reset()
+				c.finishNatural(done)
+				return
+			case ocrCheckFailed:
+				c.applyCondResult(res)
+				slogf("OCR 条件功能失败，停止连点：%s（已点击 %d 次）", res.Reason, c.clicks())
+				cond.reset()
+				c.finishNatural(done)
+				return
+			default:
+				c.applyCondResult(res)
+				key := fmt.Sprintf("%d/%d|%t|%s", res.Eval.Passed, res.Eval.Total, res.EmptyOCR, res.Eval.firstFailure())
+				if key != lastCondLog {
+					lastCondLog = key
+					if res.EmptyOCR {
+						slogf("OCR 条件未满足：OCR 未识别到文字（命中 %d/%d，已点击 %d 次）",
+							res.Eval.Passed, res.Eval.Total, c.clicks())
+					} else {
+						slogf("OCR 条件未满足：命中 %d/%d，%s（已点击 %d 次）",
+							res.Eval.Passed, res.Eval.Total, res.Eval.firstFailure(), c.clicks())
+					}
+				}
+			}
+
+			if !sleepUntil(stop, nextEarliest) {
+				cond.reset()
+				c.markCondManualStop()
+				c.stateVal.Store(int32(stateStopped))
+				return
+			}
 			continue
 		}
 
@@ -222,6 +363,23 @@ func (c *clicker) loop(stop, done chan struct{}) {
 			c.stateVal.Store(int32(stateStopped))
 			return
 		}
+	}
+}
+
+// finishNatural 自然结束（条件命中/功能失败）时清理 active / channels 和高精度定时器，
+// 保证下一次可以正常开始；手动 stop 与它竞争时只有一方真正清理。
+func (c *clicker) finishNatural(done chan struct{}) {
+	c.mu.Lock()
+	owned := c.doneCh == done
+	if owned {
+		c.stateVal.Store(int32(stateStopped))
+		c.active = false
+		c.stopCh, c.doneCh = nil, nil
+	}
+	c.mu.Unlock()
+	if owned {
+		c.markCondRunStopped()
+		disableHighResTimer()
 	}
 }
 
@@ -258,6 +416,111 @@ func (c *clicker) clickOnce(stop <-chan struct{}) bool {
 	pointerUpAt(btn, x, y)
 	c.clickCount.Add(1)
 	return true
+}
+
+// ---------- OCR 条件运行状态（界面每 200ms 轮询） ----------
+
+func cloneStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+func (c *clicker) resetCondStatus(enabled bool) {
+	c.statusMu.Lock()
+	c.condStatus = ocrConditionRunStatus{Enabled: enabled, Running: enabled}
+	c.statusMu.Unlock()
+}
+
+func (c *clicker) setCondPhase(p ocrConditionPhase) {
+	c.statusMu.Lock()
+	if c.condStatus.Enabled && c.condStatus.Running {
+		c.condStatus.Phase = p
+	}
+	c.statusMu.Unlock()
+}
+
+func (c *clicker) applyCondResult(res ocrCheckResult) {
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
+	st := &c.condStatus
+	st.Phase = ocrCondPhaseIdle
+	switch res.Outcome {
+	case ocrCheckMatched:
+		st.HasEval = true
+		st.Passed = res.Eval.Passed
+		st.Total = res.Eval.Total
+		st.Failures = cloneStringSlice(res.Eval.Failures)
+		st.Matches = cloneStringSlice(res.Eval.Matches)
+		st.EmptyOCR = res.EmptyOCR
+		st.StopKind = ocrCondStopMatched
+		st.FailureReason = ""
+	case ocrCheckFailed:
+		st.HasEval = false
+		st.Passed = 0
+		st.Total = 0
+		st.Failures = nil
+		st.EmptyOCR = false
+		st.StopKind = ocrCondStopFailed
+		st.FailureReason = res.Reason
+		st.Matches = nil
+	case ocrCheckContinue:
+		st.HasEval = true
+		st.Passed = res.Eval.Passed
+		st.Total = res.Eval.Total
+		st.Failures = cloneStringSlice(res.Eval.Failures)
+		st.Matches = cloneStringSlice(res.Eval.Matches)
+		st.EmptyOCR = res.EmptyOCR
+		st.StopKind = ocrCondStopNone
+		st.FailureReason = ""
+	}
+}
+
+func (c *clicker) markCondRunStopped() {
+	c.statusMu.Lock()
+	c.condStatus.Running = false
+	c.condStatus.Phase = ocrCondPhaseIdle
+	c.statusMu.Unlock()
+}
+
+// markCondManualStop 手动停止：保留条件命中/失败结果；没有自然停止结果时清掉上次未满足详情。
+func (c *clicker) markCondManualStop() {
+	c.statusMu.Lock()
+	st := &c.condStatus
+	st.Running = false
+	st.Phase = ocrCondPhaseIdle
+	if st.StopKind == ocrCondStopNone {
+		st.HasEval = false
+		st.Passed = 0
+		st.Total = 0
+		st.Failures = nil
+		st.Matches = nil
+		st.EmptyOCR = false
+		st.FailureReason = ""
+	}
+	c.statusMu.Unlock()
+}
+
+// ocrConditionStatus 返回当前运行状态副本（切片已复制）。
+func (c *clicker) ocrConditionStatus() ocrConditionRunStatus {
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
+	st := c.condStatus
+	st.Failures = cloneStringSlice(st.Failures)
+	st.Matches = cloneStringSlice(st.Matches)
+	return st
+}
+
+// clearOCRConditionStatus 在用户进行下一次操作时清掉残留的命中/失败提示；运行中不清理。
+func (c *clicker) clearOCRConditionStatus() {
+	c.statusMu.Lock()
+	if !c.condStatus.Running {
+		c.condStatus = ocrConditionRunStatus{}
+	}
+	c.statusMu.Unlock()
 }
 
 func sleepFor(stop <-chan struct{}, d time.Duration) bool {

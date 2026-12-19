@@ -28,7 +28,8 @@ const (
 	defaultDoubleInterval = 300 // 默认每组两次点击后等待 300 ms
 	lockCaptionOn         = "锁定点击位置：已锁定 (%d, %d)"
 	lockCaptionOff        = "锁定点击位置（勾选时固定为当前鼠标位置）"
-	githubURL             = "https://github.com/sxmxta/mouseclick"
+	qqURL                 = "tencent://AddContact/?fromId=45&fromSubId=1&subcmd=all&uin=122798224"
+	qqURLHTML             = "tencent://AddContact/?fromId=45&amp;fromSubId=1&amp;subcmd=all&amp;uin=122798224"
 	hintHeight            = 38 // 底部提示固定两行，长文案自动换行不截断
 )
 
@@ -240,6 +241,11 @@ type TForm1 struct {
 	harvestSig       string
 	harvestStable    int
 	harvestErrs      int
+
+	// 连点模式的 OCR 停止条件（入口、设置窗口、配置草稿）
+	ocrConditionUI
+	// OCR 引擎设置（识别档位 / GPU 自动下载）
+	ocrEngineUI
 }
 
 // OnFormCreate 窗体初始化事件
@@ -256,6 +262,7 @@ func (m *TForm1) OnFormCreate(sender lcl.IObject) {
 	m.engine.init(defaultRate)
 	m.engine.setButton(btnLeft)
 	m.initSequenceUI()
+	m.initOCRConditionUI()
 	m.applyConfig(loadAppConfig())
 
 	m.RadioLeft.SetOnClick(func(lcl.IObject) { m.syncButton(); m.rememberButton() })
@@ -335,11 +342,11 @@ func (m *TForm1) OnFormCreate(sender lcl.IObject) {
 
 	m.LinkGitHub.SetOnLinkClick(func(sender lcl.IObject, link string, linkType types.TSysLinkType) {
 		if linkType == types.SltURL {
-			api.SysOpen(link)
+			api.SysOpen(qqURL)
 		}
 	})
-	m.LinkGitHub.SetCaption("<a href=\"" + githubURL + "\">Github</a>")
-	m.LinkGitHub.SetHint(githubURL)
+	m.LinkGitHub.SetCaption("<a href=\"" + qqURLHTML + "\">QQ:122798224</a>")
+	m.LinkGitHub.SetHint("点击加 QQ：" + qqURL)
 	m.LinkGitHub.SetShowHint(true)
 
 	m.ButtonToggle.SetOnClick(func(lcl.IObject) { m.toggle() })
@@ -505,6 +512,9 @@ func (m *TForm1) applyConfig(cfg appConfig) {
 	}
 	m.applySeqConfig(cfg.Sequence)
 	m.applyVisionConfig(cfg.Vision)
+	m.ocrRegions = cloneOCRRegions(cfg.OCRRegions)
+	m.ocrCond = cfg.OCRCondition.clone()
+	m.applyOCREngineSettings(cfg.OCR)
 	setInputRouteByName(cfg.InputMode)
 	m.syncRouteCombos(cfg.InputMode)
 	m.applyModeUI()
@@ -537,7 +547,7 @@ func (m *TForm1) applyModeUI() {
 		m.ComboBoxRoute.SetVisible(!script)
 	}
 	m.CheckBoxLock.SetVisible(!script)
-	m.LinkGitHub.SetVisible(!script)
+	m.LinkGitHub.SetVisible(true)
 
 	m.LabelSpeed.SetVisible(!script && !double)
 	m.TrackBarSpeed.SetVisible(!script && !double)
@@ -558,33 +568,40 @@ func (m *TForm1) applyModeUI() {
 	}
 
 	if script {
+		m.hideOCRConditionSettings()
+		m.hideOCREngineSettings()
+		m.lastOCRHintKey = ""
 		m.showSeqMode(true)
+		m.layoutSeqWindow()
 		m.updateTimingLabels()
 		return
 	}
 	m.showSeqMode(false)
 
-	var delta int32
+	var delta, extra int32
 	if !double {
 		delta = -56 // 单击面板更矮，公共控件整体上移
+		extra = 30  // 连点模式额外显示一行 OCR 停止条件
 	}
 	m.LabelHotkey.SetTop(244 + delta)
 	m.ComboBoxHotkey.SetTop(240 + delta)
 	m.LabelRoute.SetTop(244 + delta)
 	m.ComboBoxRoute.SetTop(240 + delta)
 	m.CheckBoxLock.SetTop(275 + delta)
-	m.ButtonToggle.SetTop(315 + delta)
-	m.LabelHint.SetTop(371 + delta)
-	m.LinkGitHub.SetTop(371 + delta + hintHeight + 6)
+	m.layoutOCRConditionRow(275 + delta + 27)
+	m.ButtonToggle.SetTop(315 + delta + extra)
+	m.LabelHint.SetTop(371 + delta + extra)
+	m.LinkGitHub.SetTop(371 + delta + extra + hintHeight + 6)
 	if double {
 		m.SetHeight(447)
 		m.syncLogPanel()
 		m.showHint("双击：两下为一组，组间等待 · "+m.hotkeyName+" 开始 / 再按暂停", false)
 	} else {
-		m.SetHeight(391)
+		m.SetHeight(391 + extra)
 		m.syncLogPanel()
 		m.showHint("连点：在鼠标位置持续点击 · "+m.hotkeyName+" 开始 / 再按暂停", false)
 	}
+	m.refreshOCRConditionUI()
 	m.updateTimingLabels()
 }
 
@@ -600,6 +617,10 @@ func (m *TForm1) setMode(mode string) {
 	}
 	m.cancelCalib()
 	m.abortGlyphLearning()
+	m.hideOCRConditionSettings()
+	m.hideOCREngineSettings()
+	m.engine.clearOCRConditionStatus()
+	m.lastOCRHintKey = ""
 	if mode == modeScript {
 		m.engine.stop()
 		m.run.stop()
@@ -686,6 +707,8 @@ func (m *TForm1) toggle() {
 				return
 			}
 			m.abortGlyphLearning()
+			m.hideOCRConditionSettings()
+			m.hideOCREngineSettings()
 			m.persistSequence()
 			if msg := m.movePreflight(cfg.Steps); msg != "" {
 				slogf("启动被预检拦截：%s", msg)
@@ -703,7 +726,28 @@ func (m *TForm1) toggle() {
 		return
 	}
 	if m.engine.state() == stateStopped {
-		m.engine.start()
+		m.hideOCRConditionSettings()
+		m.hideOCREngineSettings()
+		if m.ocrCond.Enabled && !m.isDoubleMode() {
+			req, why := m.prepareOCRStart()
+			if why != "" {
+				m.engine.clearOCRConditionStatus()
+				m.showHint(why, true)
+				m.refreshUI()
+				return
+			}
+			m.lastOCRHintKey = ""
+			m.engine.clearOCRConditionStatus()
+			if !m.engine.startWithOCR(req) {
+				m.showHint("启动失败：连点器已在运行", true)
+			}
+		} else {
+			m.lastOCRHintKey = ""
+			m.engine.clearOCRConditionStatus()
+			if !m.engine.start() {
+				m.showHint("启动失败：连点器已在运行", true)
+			}
+		}
 	} else {
 		m.engine.stop()
 	}
@@ -985,6 +1029,9 @@ func (m *TForm1) refreshUI() {
 		m.pollCalibJob()
 		m.refreshSeqHint(state, n)
 		m.highlightRunningStep(state)
+	} else {
+		m.refreshOCRConditionUI()
+		m.refreshOCRHint(state, n)
 	}
 }
 

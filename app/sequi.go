@@ -607,7 +607,10 @@ func (m *TForm1) layoutSeqWindow() {
 	btnTop := int32(seqPanelTop) + h + 12
 	m.ButtonToggle.SetTop(btnTop)
 	m.LabelHint.SetTop(btnTop + 58)
-	m.SetHeight(btnTop + 58 + 64)
+	linkTop := btnTop + 58 + hintHeight + 6
+	m.LinkGitHub.SetTop(linkTop)
+	m.LinkGitHub.SetVisible(true)
+	m.SetHeight(linkTop + 20 + 6)
 	m.syncLogPanel()
 }
 
@@ -1086,6 +1089,10 @@ func (m *TForm1) persistSequence() {
 
 // onHotkeyPress 启停热键：录制中先停录制，倒计时中则取消，其余交给运行开关
 func (m *TForm1) onHotkeyPress() {
+	if ocrOverlayHotkeySuppressed() {
+		recLog("hotkey suppressed during OCR region pick")
+		return
+	}
 	if m.recording {
 		m.stopRecord()
 		return
@@ -1099,6 +1106,10 @@ func (m *TForm1) onHotkeyPress() {
 
 // onRecordHotkey 录制热键：随时开始 / 停止录制，不在脚本模式时自动切过去
 func (m *TForm1) onRecordHotkey() {
+	if ocrOverlayHotkeySuppressed() {
+		recLog("record hotkey suppressed during OCR region pick")
+		return
+	}
 	if m.recording {
 		m.stopRecord()
 		return

@@ -13,3 +13,16 @@ build/
 Thumbs.db
 .DS_Store
 /docs/不提交-助手设计文案.md
+
+# Local OCR runtime: models and runtime DLLs under resources/ocr are embedded
+# in the source tree; other local models and runtime DLLs are not committed.
+*.onnx
+!resources/ocr/det.onnx
+!resources/ocr/rec.onnx
+onnxruntime*.dll
+!resources/ocr/runtime/onnxruntime.dll
+!resources/ocr/runtime/onnxruntime_providers_shared.dll
+!resources/ocr/runtime/msvcp140.dll
+!resources/ocr/runtime/msvcp140_1.dll
+!resources/ocr/runtime/vcruntime140.dll
+!resources/ocr/runtime/vcruntime140_1.dll

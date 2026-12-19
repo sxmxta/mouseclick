@@ -30,6 +30,9 @@
 
 - **鼠标按键**：左键、中键、右键三选一。
 - **连点模式**：按固定间隔连续点击，速度范围 1–50 次/秒，默认 20 次/秒（间隔 50 ms）。
+- **OCR 停止条件（可选，仅连点模式）**：框选一个屏幕区域，配置「属性名 + 匹配方式 + 比较符 + 数值」规则；每次点击后严格串行截图识别，全部规则满足时自动停止整个连点。默认关闭，不影响原有连点速度；详见下文「OCR 停止条件」。
+- **OCR 引擎设置**：在 OCR 设置窗口点「OCR 引擎设置…」只需选识别档位（速度 / 标准 / 高精度 / 小字增强）；勾选 GPU 时保存会自动从清华镜像下载 DirectML 运行库。识别模型与 CPU 共用 `mouseclick/ocr`，不需要单独设置目录。
+- **OCR 配置保存 / 导入**：OCR 设置窗口底部「导出配置…」把区域、规则、延迟和识别档位 / GPU 开关存成 JSON；「导入配置…」可覆盖当前 OCR 配置（会写回 config.json）。
 - **双击模式**：每组连续点击两次后等待，再进入下一组。
   - 双击间隔：两次点击之间，范围 30–300 ms，默认 100 ms。
   - 组间隔：每组两次点击后等待，范围 20–1000 ms，默认 300 ms。
@@ -140,7 +143,7 @@ JSON 顶层字段：`app`、`kind`、`version`、`exportedAt`、`inputMode`、`h
 
 ### 自动走到坐标（识图寻路）
 
-把「游戏里显示的坐标数字」识别出来，再自动点击地面把角色走到目标坐标。识别用固定字体模板匹配，钉子钉在像素上，不做通用 OCR，字体不变就不会认错数字。
+把「游戏里显示的坐标数字」识别出来，再自动点击地面把角色走到目标坐标。识别用固定字体模板匹配，钉子钉在像素上，不做通用 OCR，字体不变就不会认错数字。（项目另有独立的本地通用 OCR 接口，见下文「本地 OCR（PP-OCRv6）」。）
 
 首次使用按顺序做一次（都在「动作 = 自动走到坐标」的面板里）。注意：**绑定窗口、框选坐标位置、字形模板、校准移动都是全局一份，所有「自动走到坐标」步骤共用**；每一步只单独保存目标 X/Y、误差、超时秒和间隔。重新框选/校准会立刻影响全部走位步骤。
 
@@ -156,6 +159,53 @@ JSON 顶层字段：`app`、`kind`、`version`、`exportedAt`、`inputMode`、`h
 - 工具与游戏保持同等权限（游戏管理员运行时，本工具也要从托盘「以管理员身份运行」），否则注入的点击会被系统拦截。
 - 走位点击是「真实鼠标」注入，落点附近有 NPC / 怪物 / 物品时会点成对话、攻击或拾取，校准与寻路都应在干净地面进行。
 - 坐标数量级由游戏字体决定，识别区域固定后不要缩放游戏 UI；脚本里可以放多个「自动走到坐标」步骤串成简单路线。
+
+### OCR 停止条件（连点模式）
+
+在「连点」模式里勾选 **「启用 OCR 停止条件」**：工具会在每次点击后截取指定区域，用内置的本地 PP-OCRv6 识别文字，按规则判断属性数值；全部满足时停止整个连点（程序不退出）。默认关闭，双击 / 脚本模式不显示该行。
+
+1. **设置区域**：点「设置…」→ 在「区域名称」里填写名字（如 `属性面板`）→「新建框选」→ 屏幕变暗后拖拽框选文字区域（回车 / 双击确认，Esc / 右键取消）。框选遮罩支持拖动选框和 8 个手柄缩放，多显示器、副屏负坐标、100%–150% 缩放都可以；需要调整时点「重新框选」。
+2. **选择条件区域**：「条件使用区域」下拉选中刚才的区域。可以保存多个命名区域复用，启动时如果区域已不在当前屏幕内会拦截并提示重新框选。
+3. **延迟**：`点击后截图延迟` 默认 250 ms（范围 50–5000），`补偿等待` 默认 300 ms。点击完成后先等第一个延迟再截图；画面和上次一样时再等补偿时间补拍一次，仍相同就继续点击。
+4. **配置规则**：每条规则一行 = 属性名 + 匹配方式（精确 / 包含）+ 比较符（`=`、`≠`、`>`、`≥`、`<`、`≤`）+ 期望数值（支持整数、小数、正负号、`%`）。所有规则必须同时满足。
+   - `精确`：属性名必须在行首（或前面只有空白 / 冒号等分隔符），且属性名和数值之间不能夹其它文字；适合「开天斩等级：127」。
+   - `包含`：属性名可以出现在行内任意位置，取它右侧最近的数值；适合「攻击速度 35」这类带修饰词的行。
+   - 同一属性重复写多行 = 要求画面里存在多个不同实例同时满足（例如 3 行 `XXXA ≥ 200` 需要 3 个不同的 `XXXA`）。
+   - 点「测试识别当前区域」可以先看原始 OCR 行、重建后的视觉行、解析出的属性/数值和每条规则命中情况；测试只截一次图，不写入运行缓存。
+5. **保存与启用**：点「保存」持久化区域、延迟、规则；回主界面勾选启用。配置不完整时会提示并自动打开设置窗口，不会直接开始连点。
+6. **运行**：F8 开始。每次点击后先检查条件，检查全部结束才会点下一次（严格串行），因此带条件时点击速度会降到约 1–2 次/秒；禁用条件即恢复原速度。底部会显示「等待截图 / 截图中 / 补偿等待 / 识别中」、命中进度、命中停止或失败原因；条件命中 / 失败会清空本次缓存，再次开始是全新的一轮。
+7. **失败与安全**：OCR 正常但没识别到文字、找不到属性/数值、数值不满足 → 视为本次未满足，继续点击；OCR 初始化 / 推理失败、连续两次截图失败、截图是纯色帧 → 停止连点并红字提示。检查期间按启停热键或 Esc 可随时停止，鼠标键会先抬起。
+
+限制：仅 Windows；需要目标画面真实可见（窗口消息模式下绑定了窗口时要求目标窗口在前台，未绑定时会提示保持画面可见）；OCR 约 300 ms 一次，规则越复杂点击越慢；区域被窗口遮挡时截图会变成纯色帧并停止。
+
+**OCR 引擎设置（识别档位 / GPU）**
+
+在 OCR 设置窗口点「OCR 引擎设置…」，只需要选一个档位，不需要调参数：
+
+- **速度优先**：检测 640，适合大字/清晰区域，最快；小字可能漏检。
+- **标准**：检测 960，默认的速度/精度平衡，推荐先用这个。
+- **高精度**：检测 1280，适合小字或密集文字，比标准慢一些。
+- **小字增强**：检测 1600，最小字最稳，速度最慢。
+- **自定义**：只有手工改过配置文件才会出现，普通使用不用管。
+
+**模型与 CPU 共用。** CPU 和 GPU 用的是同一套 `det.onnx` / `rec.onnx` / `ppocrv6_dict.txt`，都放在默认的 `%LOCALAPPDATA%\mouseclick\ocr`（可用 `MOUSECLICK_OCR_DIR` 覆盖）；换 medium/large 模型时把文件放进这个目录即可，不需要在界面里设置，GPU 也不会重复下载模型。
+
+**GPU（DirectML）**：内嵌的 ONNX Runtime 是 CPU 版；勾选「使用 GPU」并点「保存并应用」后，如果还没有 GPU 运行库，会自动从清华 PyPI 镜像下载 `onnxruntime-directml` 1.22.0 的 wheel（约 25MB），解出 `onnxruntime.dll`、`DirectML.dll` 和 VC++ 运行库到 `%LOCALAPPDATA%\mouseclick\runtime\gpu`，然后自动启用。下载需要联网，完成后离线可用。
+- 运行库与 CPU 的 `onnxruntime.dll` 同名，所以单独放在 `runtime\gpu` 子目录，不会覆盖 CPU 运行时；模型仍然共用 `mouseclick/ocr`。
+- 如果本次已经加载过 CPU 运行时，切换 GPU 运行库需要重启程序才生效；状态栏会提示。
+- DirectML 不可用（系统太旧/驱动不支持/下载损坏）时会自动回退 CPU，并在状态栏说明；取消勾选 GPU 即恢复 CPU，不需要删除下载的文件。
+- 下载源默认是清华镜像，失败会自动尝试官方 PyPI；下载后不会上传任何数据。
+
+**保存 / 导入 OCR 配置**
+
+OCR 设置窗口底部：
+
+- **导出配置…**：把当前设置窗口里的（包括还没点保存的）OCR 区域、规则、点击后延迟/补偿等待、识别档位和 GPU 开关导出成 `mouseclick-ocr-*.json`。本机运行库路径和模型目录不会导出（运行库是机器相关的，模型 CPU/GPU 共用）。
+- **导入配置…**：从 JSON 覆盖当前 OCR 区域、规则、延迟、识别档位和 GPU 开关，并立即写回 `config.json`；当前设置窗口会同步刷新。
+  - 导入会先校验规则和区域；非法文件、版本过新、启用条件但没有区域/规则会被拒绝并说明原因。
+  - 区域不在当前屏幕内时会自动关闭条件并提示重新框选；条件使用区域不存在时自动改为第一个区域。
+  - GPU 开关会保留本机已经下载/配置的运行库路径；如果本机没有 GPU 运行库，会提示打开 OCR 引擎设置保存一次自动下载。
+  - 导入/导出与脚本模式的「导入 / 导出」是两套独立配置：脚本导出不包含 OCR 设置，OCR 配置请用这里的按钮。
 
 ### 游戏内热键没反应
 
@@ -194,6 +244,12 @@ main.go
             ├─ app/verify.go      每步生效校验（画面变化检测）与送达失败原因
             ├─ app/vision.go      坐标数字识别（Otsu 二值化、按列切字形、模板匹配）
             ├─ app/mover.go       自动走到坐标：三点校准矩阵、闭环点击走位
+            ├─ app/ocr*.go        本地通用 OCR（PP-OCRv6 ONNX；检测 / 预处理 / CTC 解码）
+            ├─ app/ocr_assets.go  内嵌资源接入，首次使用时释放模型与运行时到缓存目录
+            ├─ app/ocr_ort_windows.go  purego 动态加载 onnxruntime.dll（无需 CGO）
+            ├─ app/ocr_condition*.go  连点 OCR 停止条件（解析 / 规则评估 / 指纹缓存 / 检查器 / 设置窗口）
+            ├─ app/ocr_engine_ui.go  OCR 引擎设置（识别档位 / GPU 自动下载）
+            ├─ app/ocr_region_overlay_windows.go 类 QQ 截图的置顶框选区遮罩
             ├─ app/visionui.go    绑定窗口 / 框选坐标区 / 学习字形 / 校准移动的界面流程
             ├─ app/verifyui.go    生效校验行（勾选 / 框选校验区 / 重试次数）
             ├─ app/capture_windows.go 按进程找窗口、BitBlt / PrintWindow 截屏
@@ -209,7 +265,7 @@ main.go
 | Go | 1.20+ | 编译和运行 |
 | `github.com/energye/lcl` | `v1.0.10` | LCL 界面框架、窗口和原生控件 |
 | `github.com/energye/energy/v3` | `v3.0.17` | `application/pack` 应用元信息、运行时集成 |
-| `github.com/ebitengine/purego` | `v0.10.0`（间接） | LCL 依赖的动态库调用 |
+| `github.com/ebitengine/purego` | `v0.10.0` | 本地 OCR 动态加载 `onnxruntime.dll`（不启用 CGO） |
 | `libenergy-amd64.dll` | 由 ENERGY Designer 维护 | LCL 的 Windows 原生运行时 |
 
 说明：
@@ -231,6 +287,151 @@ main.go
 ```bat
 go vet ./...
 ```
+
+## 本地 OCR（PP-OCRv6）
+
+项目内置了纯本地的通用文字识别能力，不调用任何云服务，也不上传图片：
+
+- 使用 PP-OCRv6 ONNX 模型完成 **文字检测 + 行识别**；官方档位有 tiny / small / medium（没有单独命名为 “mobile” 的模型），这里默认使用面向移动端/桌面的 **small** 档。
+- **开箱即用、无需另下文件**：检测模型、识别模型、字典、ONNX Runtime 及其依赖的 VC++ 运行时 DLL 全部通过 `go:embed` 内嵌进 `mouseclick.exe`，首次调用 OCR 时自动释放到本地缓存目录后加载；完全离线运行。
+- **一次性初始化**：首次真正使用 OCR 时执行「释放模型/运行时 → 校验文件 → 加载并探测模型」流程；图形界面下会显示置顶的初始化进度窗口（可取消，成功后自动关闭）。完成后写入本地完成标记，以后启动/调用只直接加载引擎，不会重复释放或弹窗；标记缺失、资源版本或配置变化、文件缺失/损坏时会自动重新初始化或修复。
+- 推理通过内嵌的 `onnxruntime.dll` 完成，Go 侧用 `purego` 动态加载，保持 `CGO_ENABLED=0`，兼容 Go 1.20。
+- 输入接受任意 `image.Image`；输出每行文字、置信度和原图坐标系中的矩形框。
+- 这是独立于「自动走到坐标」数字模板识图的通用 OCR 接口，现已用于连点模式的「OCR 停止条件」，后续也可在脚本、截图识字等场景复用。
+
+### 1. 内嵌资源、首次初始化与提示窗口
+
+正常使用不需要运行任何下载脚本，也不需要单独放置模型或 DLL。程序第一次调用 OCR 时会把内嵌资源原子释放到：
+
+```text
+%LOCALAPPDATA%\mouseclick\ocr\
+  det.onnx                         # PP-OCRv6 small 检测模型（约 9.9 MB）
+  rec.onnx                         # PP-OCRv6 small 识别模型（约 21.2 MB）
+
+%LOCALAPPDATA%\mouseclick\runtime\
+  .ocr-init.json                   # 一次性初始化完成标记（校验通过后才写入）
+  onnxruntime.dll                  # ONNX Runtime 1.22.0（约 14.9 MB）
+  onnxruntime_providers_shared.dll
+  msvcp140.dll / msvcp140_1.dll    # VC++ 2015-2022 运行时依赖
+  vcruntime140.dll / vcruntime140_1.dll
+```
+
+- 首次识别会多花一点写文件时间并占用约 47 MB 磁盘缓存；不调用 OCR 就没有释放、校验或弹窗开销。
+- 内嵌字典（18708 字，`resources/ocr/ppocrv6_dict.txt`）直接从程序内存读取，不落盘。
+- 首次初始化按阶段执行：释放检测/识别模型 → 准备 ONNX Runtime 及 VC++ 运行库 → 校验模型、字典与运行时文件完整 → 加载模型并探测输出；全部成功后才写入 `.ocr-init.json`。
+- 图形界面（LCL 应用已初始化）中会显示独立线程驱动的原生 Win32 置顶进度窗口，展示当前阶段、详情和进度条，并提供「取消 / 关闭」按钮；成功后自动隐藏窗口并继续本次 OCR。失败时窗口保留并显示错误原因，关闭后可直接重试；取消会在阶段间生效且不执行本次识别。无界面环境（例如 `go test`）会自动跳过提示窗口。
+- 初始化失败或取消不会写入完成标记（并会清除旧标记），下次调用会重新初始化；不会把失败状态当成已初始化。
+- 同进程并发调用共享同一次初始化流程：只释放一次、只弹一个窗口；成功时等待方随后各自加载自己的引擎，失败时共享同一错误，后续调用可重试。
+
+**完成标记与自动修复。** `.ocr-init.json` 记录标记格式版本、内嵌资源版本、配置键（模型目录、检测/识别模型路径、字典路径、运行时选择）以及关键文件的路径和大小。后续启动/调用只有当标记有效、资源版本与配置一致且所有列出的文件仍存在且大小匹配时，才跳过释放、文件校验与提示窗口，直接加载引擎。以下情况会触发重新初始化：
+
+- 标记缺失、损坏，或标记格式版本 / 内嵌资源版本变化；
+- 模型目录、模型/字典路径或运行时选择等配置变化；
+- 标记列出的模型、字典或运行时文件缺失、被截断或大小变化；
+- 文件大小未变但内容损坏：直接加载失败会自动进入初始化，默认缓存中的损坏模型会用内嵌模型重新释放并重试加载；应用自管的运行时缓存会按内容校验并修复缺失或损坏的 DLL。
+
+注意：
+
+- 释放模型时用同目录临时文件 + 重命名，避免并发或中途失败留下半个文件；释放阶段不会覆盖已有的非空自定义模型，但**默认路径**的模型若加载失败会被内嵌模型修复。显式填写的 `DetModel` / `RecModel` 路径永远不会被覆盖，加载失败只报错。
+- 运行时缓存目录由程序管理：已存在的文件若大小或内容与内嵌版本不一致（例如损坏或旧版本），会在释放/修复时被替换；显式通过 `RuntimePath` / `ONNXRUNTIME_LIB_PATH` 或外部搜索找到的运行时不会被改写。
+- 完成标记校验只做轻量的存在性与大小检查；完整加载与模型探测仍会执行，因此同大小损坏也能在加载失败时通过再次初始化被修复。
+
+**可选：外部文件覆盖 / 更新。** 运行时按以下优先级查找外部 `onnxruntime.dll`：`OCRConfig.RuntimePath` → 环境变量 `ONNXRUNTIME_LIB_PATH` → 程序 exe 同目录 → 模型目录 → 默认 OCR 目录 → 默认运行时目录 → 应用数据目录 → 系统 PATH；都找不到才释放内嵌版本。模型目录默认是 `%LOCALAPPDATA%\mouseclick\ocr`（可用环境变量 `MOUSECLICK_OCR_DIR` 覆盖，该目录需可写）；其中已有非空的 `det.onnx` / `rec.onnx` / `ppocrv6_dict.txt` 会优先使用。
+
+需要替换成其他模型（如 tiny / medium）或更新运行时，可选用脚本下载外部文件：
+
+```powershell
+# 仅下载外部 onnxruntime.dll 到 %LOCALAPPDATA%\mouseclick\ocr（一般无需执行）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\fetch-ocr.ps1
+
+# 同时下载外部 det.onnx / rec.onnx / ppocrv6_dict.txt
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\fetch-ocr.ps1 -WithModels
+
+# 重新下载覆盖已有文件 / 安装到其他目录
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\fetch-ocr.ps1 -Force
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\fetch-ocr.ps1 -DestDir D:\mouseclick-ocr
+```
+
+`-DetUrl` / `-RecUrl` / `-DictUrl` / `-RuntimeUrl` 支持 HTTP(S) 地址，也支持本地文件路径（便于内网离线分发）。
+
+注意：
+
+- `resources/ocr/` 下的 `det.onnx`、`rec.onnx`、`ppocrv6_dict.txt`、`embed.go` 和 `runtime/` 下的运行时 DLL 是源码的一部分，需随源码一起保存；其他位置的 `*.onnx`、`onnxruntime*.dll` 被 `.gitignore` 忽略。内嵌声明集中在 `resources/ocr/embed.go`，不把大资源放在 `app/` 代码目录。
+- 内嵌模型 + 运行时的总体积约 47 MB，因此当前 `mouseclick.exe` 约 53 MB（基础程序约 6 MB）；`app/ocr_assets.go` 会在启动时保留通用 OCR 接口引用，防止未接入界面时被链接器裁剪。
+- 显式填写 `OCRConfig.DetModel` / `RecModel` 时不会回退到内嵌模型，文件缺失会直接报错，也不会被自动修复覆盖；默认路径缺失才会释放内嵌模型。
+- 如果换用 tiny（或自定义）模型，需要同时通过 `OCRConfig.DictPath` 或模型目录的 `ppocrv6_dict.txt` 提供与模型类别数匹配的字典；字典类别数与模型输出不一致时，创建引擎阶段会直接报错说明。
+- 更新内嵌模型/运行时或更换配置后，旧完成标记会因资源版本/配置键不匹配而失效，下次使用会自动重新执行初始化并弹一次提示窗口。
+- onnxruntime.dll 的依赖优先从释放目录同目录解析（`LoadLibraryExW` + `LOAD_WITH_ALTERED_SEARCH_PATH`），所以内嵌的 `providers_shared` 和 VC++ 运行时 DLL 无需安装到系统目录；其余 `KERNEL32`、`dxgi` 等由 Windows 系统提供。
+
+### 2. Go 接口
+
+```go
+engine, err := app.NewOCREngine(app.OCRConfig{})
+if err != nil {
+    return err
+}
+defer engine.Close()
+
+// 整图：自动检测文本行并逐行识别，结果按从上到下、从左到右排列
+lines, err := engine.Recognize(img) // img 为任意 image.Image
+if err != nil {
+    return err
+}
+for _, line := range lines {
+    // line.Text 为 UTF-8 文本；line.Box 为输入图片内的局部坐标（原点 img.Bounds().Min，Max 为开区间）
+    fmt.Printf("%s (%.2f) %v\n", line.Text, line.Score, line.Box)
+}
+
+// 单行：图片已经是裁好的文字行，跳过检测直接识别
+line, err := engine.RecognizeLine(cropImg)
+```
+
+不想自己管理引擎时，可用包级懒加载默认接口（首次调用自动释放内嵌资源并加载，失败不会缓存，可直接重试）：
+
+```go
+lines, err := app.OCRRecognizeImage(img)          // 整图识别
+lines, err := app.OCRRecognizeFile(`C:\a.png`)    // 读取 PNG/JPEG/GIF 后识别
+line, err := app.OCRRecognizeLine(cropImg)        // 单行识别
+err = app.CloseDefaultOCREngine()                 // 需要释放会话或重建引擎时调用
+```
+
+`OCRConfig` 主要字段：
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `ModelDir` | `%LOCALAPPDATA%\mouseclick\ocr` | 模型缓存/外部模型目录，需可写；空值读取 `MOUSECLICK_OCR_DIR` |
+| `DetModel` / `RecModel` | `ModelDir/det.onnx`、`ModelDir/rec.onnx` | 可分别指定模型文件；默认路径缺失时释放内嵌模型，显式指定缺失则报错 |
+| `DictPath` | 模型目录 `ppocrv6_dict.txt` 或内置字典 | 识别字典 |
+| `RuntimePath` | 自动查找并释放内嵌运行时 | 外部 `onnxruntime.dll` 路径；空值优先 `ONNXRUNTIME_LIB_PATH`，找不到则释放内嵌版本 |
+| `Threads` | 运行时默认 | >0 时设置 ONNX Runtime 单算子线程数 |
+| `MaxSideLen` | `960` | 检测输入最长边上限 |
+| `DetThreshold` | `0.2` | 检测概率图二值化阈值 |
+| `DetBoxThresh` | `0.45` | 候选框平均置信度阈值；负数关闭该过滤 |
+| `DetUnclipRatio` | `1.4` | DB 检测框扩张比例 |
+| `DetMinBoxArea` | `10` | 候选连通域最小面积（概率图坐标） |
+| `DetMinBoxSide` | `3` | 候选框最小边；负数关闭该过滤 |
+| `RecMaxWidth` | `3200` | 识别输入最大宽度 |
+
+同一个 `OCREngine` 可复用多次识别，构造时只加载一次模型；`Close` 可重复调用。默认引擎会在首次 `Recognize` 时按需加载，因此不影响程序启动速度。`OCRDefaultDir()` 返回默认模型目录，`OCRDefaultRuntimeDir()` 返回内嵌运行时的释放目录。
+
+### 3. 测试
+
+单元测试（字典、CTC 解码、检测后处理、预处理、配置校验、内嵌模型与运行时释放/修复、初始化标记校验、初始化生命周期与并发共享、原生提示窗口状态）不需要任何本地模型或 DLL 文件，且在无界面测试进程中自动跳过提示窗口：
+
+```powershell
+go test ./app -run TestOCR -v
+```
+
+其中 `TestOCRInitLifecycle` 会在子进程中用临时 `LOCALAPPDATA` 验证首次初始化、完成标记跳过重复初始化、资源版本/配置变化失效、模型缺失/截断/同大小损坏修复、并发共享与失败重试；`TestOCRInitPromptWindow` 验证提示窗口的显示、进度更新、失败/成功/取消状态。
+
+真实模型金标测试默认跳过；只需指定包含 `test3.png`、`menu.png` 的测试数据目录即可运行，测试会自动释放内嵌模型和内嵌 ONNX Runtime（可用全新的 `LOCALAPPDATA` 验证完全离线自包含）：
+
+```powershell
+$env:MOUSECLICK_OCR_TESTDATA = "D:\path\to\ppocr-v6-go\testdata"
+go test ./app -run TestOCRIntegrationGolden -v
+```
+
+实现中的检测后处理、识别解码与字典布局参考并改写了 [`lib-x/ppocr-v6-go`](https://github.com/lib-x/ppocr-v6-go)（Apache-2.0）以及 PaddleOCR / PaddleX（Apache-2.0）的公开实现；模型与字典版权归 PaddlePaddle 项目所有。内嵌运行时为 ONNX Runtime 1.22.0（MIT）及其依赖的 Microsoft Visual C++ 2015-2022 运行时 DLL。
 
 ## 配置记忆
 
@@ -265,6 +466,27 @@ go vet ./...
     "maxDurationSec": 0,
     "maxClicks": 0,
     "startDelayMs": 0
+  },
+  "ocrRegions": [],
+  "ocrCondition": {
+    "enabled": false,
+    "regionId": "",
+    "captureDelayMs": 250,
+    "retryDelayMs": 300,
+    "rules": []
+  },
+  "ocr": {
+    "tier": "standard",
+    "threads": 0,
+    "maxSideLen": 960,
+    "detThreshold": 0.2,
+    "detBoxThresh": 0.45,
+    "detUnclipRatio": 1.4,
+    "detMinBoxArea": 10,
+    "detMinBoxSide": 3,
+    "recMaxWidth": 3200,
+    "runtimePath": "",
+    "useGpu": false
   }
 }
 ```
@@ -283,6 +505,9 @@ go vet ./...
 | `inputMode` | `real`（SendInput 真实注入）/ `message`（PostMessage 窗口消息） |
 | `recordHideWindow` | 录制时是否自动最小化窗口；默认 `true`，关闭后录制时窗口保持可见 |
 | `sequence` | 脚本模式的步骤表与运行控制，见下 |
+| `ocrRegions` | OCR 停止条件的命名识别区域（屏幕坐标，支持负坐标） |
+| `ocrCondition` | OCR 停止条件开关、使用的区域、点击后截图延迟 / 补偿等待和规则表 |
+| `ocr` | OCR 识别档位（速度/标准/高精度/小字增强）、GPU 运行库路径与开关；具体检测参数由档位写入 |
 
 `sequence.steps` 的每一项：
 
