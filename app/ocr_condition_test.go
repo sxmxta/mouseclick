@@ -499,7 +499,65 @@ func TestOCRParseDuplicateRulesConsumeDistinctInstances(t *testing.T) {
 	if eval.Matched || eval.Passed != 2 {
 		t.Fatalf("只有两个实例时第三条应失败: passed=%d failures=%v", eval.Passed, eval.Failures)
 	}
-	if !strings.Contains(strings.Join(eval.Failures, "；"), "已被前面的规则占用") {
+	if !strings.Contains(strings.Join(eval.Failures, "；"), "已被其它规则占用") {
+		t.Fatalf("失败原因应说明实例被占用: %v", eval.Failures)
+	}
+}
+
+func TestOCRParseRuleAllocationPrefersClosestValue(t *testing.T) {
+	// 用户实测数据：两条攻击规则（≥2、≥20）和两个实例（2%、22%）。
+	// 不能因为规则顺序把 22% 先给 ≥2，导致 ≥20 只剩 2% 而误判未满足。
+	raw := []OCRLine{
+		ocrTestLine("魔防：84%", 1, 2, 100, 18),
+		ocrTestLine("攻击：+ 22%", 1, 23, 100, 16),
+		ocrTestLine("道术：+ 187%", 1, 41, 100, 19),
+		ocrTestLine("攻击：+ 2%", 1, 62, 100, 19),
+		ocrTestLine("冰咆哮等级：+ 158", 1, 83, 130, 17),
+		ocrTestLine("道术：+ 210%", 1, 102, 130, 17),
+	}
+	rules := ocrTestRules(
+		ocrConditionRule{Attribute: "道术", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "100%"},
+		ocrConditionRule{Attribute: "道术", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "200%"},
+		ocrConditionRule{Attribute: "攻击", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "2%"},
+		ocrConditionRule{Attribute: "魔防", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "80%"},
+		ocrConditionRule{Attribute: "攻击", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "20%"},
+	)
+	eval := ocrEvaluateCondition(raw, rules)
+	if !eval.Matched || eval.Passed != len(rules) {
+		t.Fatalf("应按最接近的值分配实例并全部命中: passed=%d failures=%v matches=%v", eval.Passed, eval.Failures, eval.Matches)
+	}
+	joined := strings.Join(eval.Matches, "；")
+	if !strings.Contains(joined, "攻击 ≥ 2% → 2%") || !strings.Contains(joined, "攻击 ≥ 20% → 22%") {
+		t.Fatalf("攻击规则应分配到 2%% 和 22%%: %v", eval.Matches)
+	}
+
+	// 规则顺序不应影响结果：倒序后仍应全部命中，且仍然是 2% 给 ≥2、22% 给 ≥20。
+	rev := make([]ocrConditionRule, len(rules))
+	for i := range rules {
+		rev[i] = rules[len(rules)-1-i]
+	}
+	eval = ocrEvaluateCondition(raw, rev)
+	if !eval.Matched {
+		t.Fatalf("规则倒序后也应命中: %v", eval.Failures)
+	}
+	joined = strings.Join(eval.Matches, "；")
+	if !strings.Contains(joined, "攻击 ≥ 2% → 2%") || !strings.Contains(joined, "攻击 ≥ 20% → 22%") {
+		t.Fatalf("倒序后攻击规则分配不对: %v", eval.Matches)
+	}
+}
+
+func TestOCRParseRuleAllocationNoFalsePositive(t *testing.T) {
+	// 只有一个 22% 实例时，≥2 和 ≥20 不能同时满足（即使 22% 同时满足两条规则）。
+	raw := []OCRLine{ocrTestLine("攻击：+ 22%", 1, 20, 100, 18)}
+	rules := ocrTestRules(
+		ocrConditionRule{Attribute: "攻击", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "2%"},
+		ocrConditionRule{Attribute: "攻击", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "20%"},
+	)
+	eval := ocrEvaluateCondition(raw, rules)
+	if eval.Matched || eval.Passed != 1 {
+		t.Fatalf("单实例不能同时满足两条攻击规则: passed=%d failures=%v", eval.Passed, eval.Failures)
+	}
+	if !strings.Contains(strings.Join(eval.Failures, "；"), "已被其它规则占用") {
 		t.Fatalf("失败原因应说明实例被占用: %v", eval.Failures)
 	}
 }

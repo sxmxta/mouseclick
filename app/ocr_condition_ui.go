@@ -17,11 +17,13 @@ type ocrConditionUI struct {
 	CheckOCR        lcl.ICheckBox
 	BtnOCRSetup     lcl.IButton
 	LabelOCRSummary lcl.ILabel
+	LabelOCRStatus  lcl.ILabel
 
 	ocrRegions []ocrRegion
 	ocrCond    ocrConditionConfig
 
-	lastOCRHintKey string
+	lastOCRHintKey     string
+	lastOCRStatusClick int64
 
 	ocrSettingsForm lcl.IForm
 	ocrDraftRegions []ocrRegion
@@ -91,6 +93,11 @@ func (m *TForm1) initOCRConditionUI() {
 	lbl.Font().SetColor(colors.RGBToColor(110, 110, 110))
 	lbl.SetVisible(false)
 	m.LabelOCRSummary = lbl
+
+	status := m.seqLabel(m, "OCR：未启用", seqContentLeft, 0, seqContentWidth)
+	status.Font().SetColor(colors.RGBToColor(110, 110, 110))
+	status.SetVisible(false)
+	m.LabelOCRStatus = status
 }
 
 // layoutOCRConditionRow 主界面 OCR 条件行：仅连点模式显示。
@@ -102,12 +109,18 @@ func (m *TForm1) layoutOCRConditionRow(top int32) {
 	m.CheckOCR.SetVisible(show)
 	m.BtnOCRSetup.SetVisible(show)
 	m.LabelOCRSummary.SetVisible(show)
+	if m.LabelOCRStatus != nil {
+		m.LabelOCRStatus.SetVisible(show && m.ocrCond.Enabled)
+	}
 	if !show {
 		return
 	}
 	m.CheckOCR.SetTop(top)
 	m.BtnOCRSetup.SetTop(top - 4)
 	m.LabelOCRSummary.SetTop(top)
+	if m.LabelOCRStatus != nil {
+		m.LabelOCRStatus.SetTop(top + 24)
+	}
 }
 
 func (m *TForm1) ocrSummaryText() string {
@@ -138,6 +151,7 @@ func (m *TForm1) refreshOCRConditionUI() {
 	running := m.engine.state() != stateStopped || m.run.state() != stateStopped
 	m.CheckOCR.SetEnabled(!running)
 	m.BtnOCRSetup.SetEnabled(!running)
+	m.refreshOCRStatus(m.engine.state(), m.engine.clicks())
 }
 
 func (m *TForm1) persistOCRCondition() {
@@ -214,7 +228,79 @@ func (m *TForm1) prepareOCRStart() (*ocrConditionStart, string) {
 	}, ""
 }
 
-// refreshOCRHint 把条件检查进度 / 停止原因写到底部提示；只在状态变化时更新。
+func ocrStatusShort(s string, max int) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) > max {
+		return string(runes[:max]) + "…"
+	}
+	return s
+}
+
+// refreshOCRStatus 在主界面 OCR 行下面显示稳定的分步状态：
+// 点击完成 → 等待截图 → 截图中 → 补偿等待 → 识别中 → 判定结果。
+// 底部提示只显示开始/停止/失败结果，不再随阶段来回切换。
+func (m *TForm1) refreshOCRStatus(state runState, clicked int64) {
+	if m.LabelOCRStatus == nil {
+		return
+	}
+	if !m.ocrCond.Enabled || m.isDoubleMode() || m.isScriptMode() {
+		m.LabelOCRStatus.SetVisible(false)
+		return
+	}
+	m.LabelOCRStatus.SetVisible(true)
+
+	st := m.engine.ocrConditionStatus()
+	text := "OCR：就绪（等待开始）"
+	color := colors.RGBToColor(110, 110, 110)
+	last := ""
+	if st.HasEval && st.Total > 0 {
+		last = fmt.Sprintf("（上次 %d/%d）", st.Passed, st.Total)
+	}
+	switch state {
+	case stateArming:
+		text = "OCR：等待开始…"
+		color = colors.RGBToColor(0, 90, 190)
+	case stateRunning:
+		if st.Running {
+			switch {
+			case st.Phase != ocrCondPhaseIdle:
+				if st.Phase == ocrCondPhaseWaitCapture && clicked != m.lastOCRStatusClick {
+					m.lastOCRStatusClick = clicked
+					text = "OCR：点击完成 · 等待截图" + last
+				} else {
+					text = "OCR：" + ocrConditionPhaseLabel(st.Phase) + last
+				}
+				color = colors.RGBToColor(0, 90, 190)
+			case st.HasEval && st.Passed < st.Total:
+				text = fmt.Sprintf("OCR：判定未满足（%d/%d）", st.Passed, st.Total)
+				color = colors.RGBToColor(190, 120, 30)
+			case st.HasEval:
+				text = "OCR：判定满足，正在停止…"
+				color = colors.RGBToColor(34, 130, 82)
+			default:
+				text = "OCR：等待检查…"
+				color = colors.RGBToColor(0, 90, 190)
+			}
+		}
+	case stateStopped:
+		m.lastOCRStatusClick = clicked
+		switch st.StopKind {
+		case ocrCondStopMatched:
+			text = "OCR：条件已满足，连点已停止"
+			color = colors.RGBToColor(34, 130, 82)
+		case ocrCondStopFailed:
+			text = "OCR：失败：" + ocrStatusShort(st.FailureReason, 42)
+			color = colors.RGBToColor(200, 60, 60)
+		}
+	}
+	if m.LabelOCRStatus.Caption() != text {
+		m.LabelOCRStatus.SetCaption(text)
+	}
+	m.LabelOCRStatus.Font().SetColor(color)
+}
+
+// refreshOCRHint 只负责底部提示：开始/停止/失败结果；阶段进度由 refreshOCRStatus 显示。
 func (m *TForm1) refreshOCRHint(state runState, clicked int64) {
 	if m.isScriptMode() || !m.ocrCond.Enabled {
 		m.lastOCRHintKey = ""
@@ -224,59 +310,30 @@ func (m *TForm1) refreshOCRHint(state runState, clicked int64) {
 	if !st.Enabled {
 		return
 	}
-	key, msg := "", ""
-	isErr := false
-	switch state {
-	case stateRunning:
-		if st.Phase != ocrCondPhaseIdle {
-			key = fmt.Sprintf("phase:%d", st.Phase)
-			msg = "连点中 · OCR 条件：" + ocrConditionPhaseLabel(st.Phase)
-		} else if st.HasEval {
-			if st.Passed < st.Total {
-				fail := ""
-				if len(st.Failures) > 0 {
-					fail = st.Failures[0]
-				}
-				key = fmt.Sprintf("unmet:%d/%d:%t:%s", st.Passed, st.Total, st.EmptyOCR, fail)
-				if st.EmptyOCR {
-					msg = fmt.Sprintf("连点中 · OCR 未识别到文字（已点 %d 次）", clicked)
-				} else {
-					msg = fmt.Sprintf("连点中 · OCR 条件未满足（命中 %d/%d，已点 %d 次）", st.Passed, st.Total, clicked)
-					if fail != "" {
-						msg += "：" + fail
-					}
-				}
-			} else {
-				key = fmt.Sprintf("all:%d", st.Total)
-				msg = "连点中 · OCR 条件已满足，正在停止…"
-			}
-		} else if st.Running {
-			key = "checking"
-			msg = fmt.Sprintf("连点中 · OCR 条件检查中（已点 %d 次）", clicked)
-		}
-	case stateStopped:
-		switch st.StopKind {
-		case ocrCondStopMatched:
-			key = "matched"
-			msg = fmt.Sprintf("OCR 条件已满足，已停止连点（点击 %d 次）", clicked)
-		case ocrCondStopFailed:
-			key = "failed:" + st.FailureReason
-			msg = "OCR 条件失败：" + st.FailureReason + "，已停止连点"
-			isErr = true
-		default:
-			if m.lastOCRHintKey != "" {
-				// 手动停止：把残留的检查进度提示恢复成空闲提示
-				m.lastOCRHintKey = ""
-				m.showHint("连点：在鼠标位置持续点击 · "+m.hotkeyName+" 开始 / 再按暂停", false)
-			}
+	if state != stateStopped {
+		return // 运行中不刷新底部提示，避免阶段文字来回跳
+	}
+	switch st.StopKind {
+	case ocrCondStopMatched:
+		if m.lastOCRHintKey == "matched" {
 			return
 		}
+		m.lastOCRHintKey = "matched"
+		m.showHint(fmt.Sprintf("OCR 条件已满足，已停止连点（点击 %d 次）", clicked), false)
+	case ocrCondStopFailed:
+		key := "failed:" + st.FailureReason
+		if m.lastOCRHintKey == key {
+			return
+		}
+		m.lastOCRHintKey = key
+		m.showHint("OCR 条件失败："+st.FailureReason+"，已停止连点", true)
+	default:
+		if m.lastOCRHintKey != "" {
+			// 手动停止：把上一次的命中/失败提示恢复成空闲提示
+			m.lastOCRHintKey = ""
+			m.showHint("连点：在鼠标位置持续点击 · "+m.hotkeyName+" 开始 / 再按暂停", false)
+		}
 	}
-	if key == "" || key == m.lastOCRHintKey {
-		return
-	}
-	m.lastOCRHintKey = key
-	m.showHint(msg, isErr)
 }
 
 // ---------- 设置窗口 ----------

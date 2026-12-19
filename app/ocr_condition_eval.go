@@ -3,10 +3,11 @@ package app
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 )
 
-// ---------- OCR 条件规则评估：数值比较、重复规则实例消耗与诊断 ----------
+// ---------- OCR 条件规则评估：数值比较、重复规则实例分配与诊断 ----------
 
 const ocrCondNumberEps = 1e-9
 
@@ -67,14 +68,50 @@ func ocrRuleFailSummary(rule ocrConditionRule, occurrence int, candidates []ocrC
 		}
 		return fmt.Sprintf("缺少%s：找到的数值 %s 不满足 %s", head, strings.Join(seen, "、"), cond)
 	case blocked:
-		return fmt.Sprintf("缺少%s：满足 %s 的实例已被前面的规则占用", head, cond)
+		return fmt.Sprintf("缺少%s：满足 %s 的实例已被其它规则占用", head, cond)
 	default:
 		return fmt.Sprintf("缺少%s：没有可用实例满足 %s", head, cond)
 	}
 }
 
-// ocrEvaluateVisualLines 在已重建的视觉行上评估全部规则：
-// 按规则顺序，每条规则消耗一个尚未被占用的实例；全部命中才满足（AND）。
+// ocrCandidateCost 衡量“识别值离期望值有多远”，匹配时优先选更接近的实例：
+// ≥/> 取比期望值大得最少的值，≤/< 取小得最少的值，= 取绝对差，≠ 不区分。
+func ocrCandidateCost(actual, expected ocrNumber, op string) float64 {
+	a, b := actual.Value, expected.Value
+	switch op {
+	case ocrCondOpGt, ocrCondOpGe:
+		if a > b {
+			return a - b
+		}
+		return 0
+	case ocrCondOpLt, ocrCondOpLe:
+		if b > a {
+			return b - a
+		}
+		return 0
+	case ocrCondOpEq:
+		return math.Abs(a - b)
+	default:
+		return 0
+	}
+}
+
+func ocrCandidateLess(a, b ocrConditionCandidate) bool {
+	if a.Line != b.Line {
+		return a.Line < b.Line
+	}
+	if a.ValueLine != b.ValueLine {
+		return a.ValueLine < b.ValueLine
+	}
+	if a.ValueStart != b.ValueStart {
+		return a.ValueStart < b.ValueStart
+	}
+	return a.Instance < b.Instance
+}
+
+// ocrEvaluateVisualLines 在已重建的视觉行上评估全部规则。
+// 规则和识别结果都没有固定顺序：按“满足条件的实例”做二分图最大匹配，
+// 同一条规则优先占用数值最接近期望值的实例；只有所有规则都能分到不同实例才算满足。
 func ocrEvaluateVisualLines(lines []ocrVisualLine, rules []ocrConditionRule) ocrConditionEval {
 	eval := ocrConditionEval{
 		Total: len(rules),
@@ -85,9 +122,20 @@ func ocrEvaluateVisualLines(lines []ocrVisualLine, rules []ocrConditionRule) ocr
 		return eval
 	}
 
-	used := map[string]bool{}
+	type ruleEval struct {
+		rule       ocrConditionRule
+		expected   ocrNumber
+		candidates []ocrConditionCandidate
+		valid      []int // 满足比较的 candidates 下标，按“离期望值最近”排序
+		occurrence int
+		invalid    bool
+	}
+
+	infos := make([]ruleEval, len(rules))
 	attrUse := map[string]int{}
 	seenCand := map[string]bool{}
+	instanceIndex := map[string]int{}
+	var instances []ocrConditionCandidate
 
 	for ri, rawRule := range rules {
 		rule := rawRule.normalized()
@@ -96,15 +144,16 @@ func ocrEvaluateVisualLines(lines []ocrVisualLine, rules []ocrConditionRule) ocr
 			key = "\x00empty"
 		}
 		attrUse[key]++
-		occurrence := attrUse[key]
-
+		info := ruleEval{rule: rule, occurrence: attrUse[key]}
 		expected, err := parseOCRNumber(rule.Value)
 		if err != nil {
-			eval.Failures = append(eval.Failures, fmt.Sprintf("第%d条规则期望数值无效：%s", ri+1, strings.TrimSpace(rule.Value)))
+			info.invalid = true
+			infos[ri] = info
 			continue
 		}
-
+		info.expected = expected
 		cands := ocrFindAttributeCandidates(rule, lines)
+		info.candidates = cands
 		for _, c := range cands {
 			ck := c.Instance + "\x00" + key
 			if seenCand[ck] {
@@ -117,40 +166,91 @@ func ocrEvaluateVisualLines(lines []ocrVisualLine, rules []ocrConditionRule) ocr
 			}
 			eval.Candidates = append(eval.Candidates, desc)
 		}
+		for ci := range cands {
+			if ocrCompareNumber(cands[ci].Number, expected, rule.Op) {
+				info.valid = append(info.valid, ci)
+			}
+		}
+		sort.SliceStable(info.valid, func(i, j int) bool {
+			a, b := cands[info.valid[i]], cands[info.valid[j]]
+			ca := ocrCandidateCost(a.Number, expected, rule.Op)
+			cb := ocrCandidateCost(b.Number, expected, rule.Op)
+			if ca != cb {
+				return ca < cb
+			}
+			return ocrCandidateLess(a, b)
+		})
+		for _, ci := range info.valid {
+			c := cands[ci]
+			if _, ok := instanceIndex[c.Instance]; !ok {
+				instanceIndex[c.Instance] = len(instances)
+				instances = append(instances, c)
+			}
+		}
+		infos[ri] = info
+	}
 
-		matchedCands := 0
-		var chosen *ocrConditionCandidate
-		for i := range cands {
-			c := &cands[i]
-			if !ocrCompareNumber(c.Number, expected, rule.Op) {
+	// Kuhn 增广路：给每条规则分配一个不同的实例；规则顺序不影响“是否存在完整分配”。
+	owner := make([]int, len(instances))
+	for i := range owner {
+		owner[i] = -1
+	}
+	var try func(ri int, visited []bool) bool
+	try = func(ri int, visited []bool) bool {
+		for _, ci := range infos[ri].valid {
+			gi := instanceIndex[infos[ri].candidates[ci].Instance]
+			if visited[gi] {
 				continue
 			}
-			matchedCands++
-			if chosen == nil && !used[c.Instance] {
-				chosen = c
+			visited[gi] = true
+			if owner[gi] < 0 || try(owner[gi], visited) {
+				owner[gi] = ri
+				return true
 			}
 		}
-		if chosen == nil {
-			blocked := false
-			if matchedCands > 0 {
-				for i := range cands {
-					c := &cands[i]
-					if ocrCompareNumber(c.Number, expected, rule.Op) && used[c.Instance] {
-						blocked = true
-						break
-					}
-				}
-			}
-			eval.Failures = append(eval.Failures, ocrRuleFailSummary(rule, occurrence, cands, matchedCands, blocked))
+		return false
+	}
+	for ri := range infos {
+		if infos[ri].invalid {
 			continue
 		}
-		used[chosen.Instance] = true
-		eval.Passed++
-		match := fmt.Sprintf("%s → %s（第%d行）", rule.text(), ocrNumberDisplay(chosen.Number), chosen.Line+1)
-		if chosen.CrossLine {
-			match = fmt.Sprintf("%s → %s（第%d行属性 / 第%d行数值）", rule.text(), ocrNumberDisplay(chosen.Number), chosen.Line+1, chosen.ValueLine+1)
+		try(ri, make([]bool, len(instances)))
+	}
+	ruleMatch := make([]int, len(infos))
+	for i := range ruleMatch {
+		ruleMatch[i] = -1
+	}
+	for gi, ri := range owner {
+		if ri >= 0 {
+			ruleMatch[ri] = gi
 		}
-		eval.Matches = append(eval.Matches, match)
+	}
+
+	for ri := range infos {
+		info := &infos[ri]
+		if info.invalid {
+			eval.Failures = append(eval.Failures, fmt.Sprintf("第%d条规则期望数值无效：%s", ri+1, strings.TrimSpace(info.rule.Value)))
+			continue
+		}
+		if ruleMatch[ri] >= 0 {
+			chosen := instances[ruleMatch[ri]]
+			eval.Passed++
+			match := fmt.Sprintf("%s → %s（第%d行）", info.rule.text(), ocrNumberDisplay(chosen.Number), chosen.Line+1)
+			if chosen.CrossLine {
+				match = fmt.Sprintf("%s → %s（第%d行属性 / 第%d行数值）", info.rule.text(), ocrNumberDisplay(chosen.Number), chosen.Line+1, chosen.ValueLine+1)
+			}
+			eval.Matches = append(eval.Matches, match)
+			continue
+		}
+		blocked := false
+		for _, ci := range info.valid {
+			gi := instanceIndex[info.candidates[ci].Instance]
+			if owner[gi] >= 0 {
+				blocked = true
+				break
+			}
+		}
+		eval.Failures = append(eval.Failures, ocrRuleFailSummary(info.rule, info.occurrence, info.candidates, len(info.valid), blocked))
 	}
 
 	eval.Matched = eval.Passed == eval.Total && eval.Total > 0

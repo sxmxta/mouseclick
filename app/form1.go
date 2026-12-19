@@ -740,6 +740,8 @@ func (m *TForm1) toggle() {
 			m.engine.clearOCRConditionStatus()
 			if !m.engine.startWithOCR(req) {
 				m.showHint("启动失败：连点器已在运行", true)
+			} else {
+				m.showHint("连点中 · OCR 条件已启用（状态见 OCR 行下方）", false)
 			}
 		} else {
 			m.lastOCRHintKey = ""
