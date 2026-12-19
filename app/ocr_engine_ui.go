@@ -41,10 +41,30 @@ const (
 
 // applyOCREngineSettings 在启动时把配置交给默认 OCR 引擎。
 func (m *TForm1) applyOCREngineSettings(cfg ocrEngineSettings) {
-	m.ocrEngine = cfg.normalized()
+	m.ocrEngine = sanitizeOCREngineSettingsForMachine(cfg)
 	if err := SetDefaultOCREngineConfig(m.ocrEngine.toOCRConfig()); err != nil {
 		slogf("OCR 引擎设置未应用：%v", err)
 	}
+}
+
+// sanitizeOCREngineSettingsForMachine 清理从别的机器复制来的 GPU 运行库路径：
+// 文件不存在或不是 DirectML 版运行时，就清空路径，让引擎回退到内嵌 CPU 运行时。
+// 保留 UseGPU 开关，用户打开 OCR 引擎设置保存一次即可重新下载。
+func sanitizeOCREngineSettingsForMachine(cfg ocrEngineSettings) ocrEngineSettings {
+	s := cfg.normalized()
+	if !s.UseGPU || strings.TrimSpace(s.RuntimePath) == "" {
+		return s
+	}
+	path := strings.TrimSpace(s.RuntimePath)
+	if loaded := ocrRuntimeLoadedPath(); loaded != "" {
+		// 本次进程已经加载过运行时；路径是否可用交给引擎判断，避免误清同名模块。
+		return s
+	}
+	if !checkOCRDirectMLRuntime(path) {
+		slogf("OCR：GPU 运行库路径无效或不是 DirectML 版本，已回退 CPU（%s）", path)
+		s.RuntimePath = ""
+	}
+	return s
 }
 
 func (m *TForm1) openOCREngineSettings() {
@@ -287,6 +307,14 @@ func (m *TForm1) saveOCREngineSettings() {
 
 func (m *TForm1) applyAndSaveOCREngine(s ocrEngineSettings) {
 	s = s.normalized()
+	if m.engine.state() != stateStopped || m.run.state() != stateStopped {
+		// 下载完成时理论上已阻止开始；这里再兜底：运行中只保存，不关闭正在使用的旧引擎。
+		m.ocrEngine = s
+		m.cfg.update(func(c *appConfig) { c.OCR = s })
+		m.setOCREngineError("已保存；当前正在运行，重启程序后生效", false)
+		m.setOCREngineStatus("已保存；运行中不重载 OCR 引擎", false)
+		return
+	}
 	currentRuntime := ocrRuntimeLoadedPath()
 	cfg := s.toOCRConfig()
 	restartNeeded := false

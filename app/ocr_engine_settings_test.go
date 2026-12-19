@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -132,6 +133,25 @@ func TestOCREngineSettingsJSONRoundTrip(t *testing.T) {
 	out = out.normalized()
 	if !reflect.DeepEqual(in.OCR, out.OCR) {
 		t.Fatalf("OCR 引擎设置往返不一致:\n in=%+v\nout=%+v", in.OCR, out.OCR)
+	}
+}
+
+func TestOCREngineSettingsSanitizeStaleGPUPath(t *testing.T) {
+	// 从别的机器复制来的运行库路径不存在：应清空路径并回退 CPU，同时保留 GPU 开关。
+	s := ocrEngineSettings{
+		Tier:        ocrTierAccuracy,
+		RuntimePath: filepath.Join(t.TempDir(), "missing", "onnxruntime.dll"),
+		UseGPU:      true,
+	}.normalized()
+	got := sanitizeOCREngineSettingsForMachine(s)
+	if !got.UseGPU {
+		t.Fatalf("GPU 开关不应被关闭: %+v", got)
+	}
+	if got.RuntimePath != "" {
+		t.Fatalf("无效的 GPU 路径应被清空: %q", got.RuntimePath)
+	}
+	if got.Tier != ocrTierAccuracy {
+		t.Fatalf("其它设置不应改变: %+v", got)
 	}
 }
 

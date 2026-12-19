@@ -2,6 +2,8 @@ package app
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,12 +45,15 @@ func ocrDownloadReport(progress func(int, string), pct int, stage string) {
 func downloadDirectMLRuntime(progress func(int, string)) (string, error) {
 	targetDir := OCRDirectMLRuntimeDir()
 	targetDLL := filepath.Join(targetDir, "onnxruntime.dll")
-	if st, err := os.Stat(targetDLL); err == nil && !st.IsDir() && st.Size() > 0 {
-		// 已下载过：如果有别的运行时已经加载，无法可靠重新验证，直接复用；
-		// 否则验证一次 DML 导出。
-		if ocrRuntimeLoadedPath() != "" || checkOCRDirectMLRuntime(targetDLL) {
-			ocrDownloadReport(progress, 100, "使用已下载的运行库")
-			return targetDLL, nil
+	directML := filepath.Join(targetDir, "DirectML.dll")
+	providers := filepath.Join(targetDir, "onnxruntime_providers_shared.dll")
+	if ocrFileNonEmpty(targetDLL) && ocrFileNonEmpty(directML) && ocrFileNonEmpty(providers) {
+		// 已下载过：补齐 VC++ 运行库；如果本次还没加载运行时，再验证一次 DML 导出。
+		if err := installOCRDirectMLSupportDLLs(targetDir); err == nil {
+			if ocrRuntimeLoadedPath() != "" || checkOCRDirectMLRuntime(targetDLL) {
+				ocrDownloadReport(progress, 100, "使用已下载的运行库")
+				return targetDLL, nil
+			}
 		}
 	}
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
@@ -61,7 +66,7 @@ func downloadDirectMLRuntime(progress func(int, string)) (string, error) {
 		return "", err
 	}
 	ocrDownloadReport(progress, 6, "正在解析下载地址…")
-	wheelURL, err := findOCRDirectMLWheel(index, indexURL)
+	wheelURL, wheelSHA256, err := findOCRDirectMLWheel(index, indexURL)
 	if err != nil {
 		return "", err
 	}
@@ -75,7 +80,7 @@ func downloadDirectMLRuntime(progress func(int, string)) (string, error) {
 	defer os.Remove(tmpPath)
 
 	ocrDownloadReport(progress, 8, "正在下载（清华镜像）…")
-	if err := downloadOCRFile(wheelURL, tmpPath, func(pct int) {
+	if err := downloadOCRFile(wheelURL, tmpPath, wheelSHA256, func(pct int) {
 		ocrDownloadReport(progress, 8+pct*64/100, "正在下载（清华镜像）…")
 	}); err != nil {
 		return "", err
@@ -137,11 +142,16 @@ func httpGetLimited(rawURL string, limit int64, timeout time.Duration) ([]byte, 
 	return data, nil
 }
 
-func findOCRDirectMLWheel(index, indexURL string) (string, error) {
+func ocrFileNonEmpty(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
+func findOCRDirectMLWheel(index, indexURL string) (string, string, error) {
 	matches := ocrDirectMLHrefRe.FindAllStringSubmatch(index, -1)
 	base, err := url.Parse(indexURL)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	for _, m := range matches {
 		href := strings.TrimSpace(m[1])
@@ -150,17 +160,25 @@ func findOCRDirectMLWheel(index, indexURL string) (string, error) {
 			!strings.Contains(lower, "win_amd64.whl") {
 			continue
 		}
+		sha := ""
+		if i := strings.Index(href, "#sha256="); i >= 0 {
+			sha = href[i+len("#sha256="):]
+			if j := strings.IndexAny(sha, "&#"); j >= 0 {
+				sha = sha[:j]
+			}
+			sha = strings.TrimSpace(sha)
+		}
 		href = strings.SplitN(href, "#", 2)[0]
 		u, err := url.Parse(href)
 		if err != nil {
 			continue
 		}
-		return base.ResolveReference(u).String(), nil
+		return base.ResolveReference(u).String(), sha, nil
 	}
-	return "", fmt.Errorf("镜像中没有找到 onnxruntime-directml %s 的 Windows wheel", ocrDirectMLVersion)
+	return "", "", fmt.Errorf("镜像中没有找到 onnxruntime-directml %s 的 Windows wheel", ocrDirectMLVersion)
 }
 
-func downloadOCRFile(rawURL, outPath string, progress func(int)) error {
+func downloadOCRFile(rawURL, outPath, expectedSHA256 string, progress func(int)) error {
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
@@ -179,7 +197,8 @@ func downloadOCRFile(rawURL, outPath string, progress func(int)) error {
 	if err != nil {
 		return fmt.Errorf("写入临时文件失败：%v", err)
 	}
-	defer f.Close()
+	hasher := sha256.New()
+	writer := io.MultiWriter(f, hasher)
 
 	total := resp.ContentLength
 	var written int64
@@ -189,9 +208,11 @@ func downloadOCRFile(rawURL, outPath string, progress func(int)) error {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if written+int64(n) > ocrDirectMLMaxWheelBytes {
+				_ = f.Close()
 				return fmt.Errorf("下载文件过大")
 			}
-			if _, err := f.Write(buf[:n]); err != nil {
+			if _, err := writer.Write(buf[:n]); err != nil {
+				_ = f.Close()
 				return fmt.Errorf("写入临时文件失败：%v", err)
 			}
 			written += int64(n)
@@ -207,13 +228,23 @@ func downloadOCRFile(rawURL, outPath string, progress func(int)) error {
 			break
 		}
 		if readErr != nil {
+			_ = f.Close()
 			return fmt.Errorf("下载中断：%v", readErr)
 		}
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("写入临时文件失败：%v", err)
 	}
 	if written == 0 {
 		return fmt.Errorf("下载的文件为空")
 	}
-	return f.Close()
+	if expectedSHA256 != "" {
+		actual := hex.EncodeToString(hasher.Sum(nil))
+		if !strings.EqualFold(actual, expectedSHA256) {
+			return fmt.Errorf("下载文件校验失败（SHA-256 不匹配）")
+		}
+	}
+	return nil
 }
 
 func extractOCRDirectMLWheel(wheelPath, targetDir string) error {

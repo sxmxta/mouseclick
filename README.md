@@ -194,7 +194,14 @@ JSON 顶层字段：`app`、`kind`、`version`、`exportedAt`、`inputMode`、`h
 - 运行库与 CPU 的 `onnxruntime.dll` 同名，所以单独放在 `runtime\gpu` 子目录，不会覆盖 CPU 运行时；模型仍然共用 `mouseclick/ocr`。
 - 如果本次已经加载过 CPU 运行时，切换 GPU 运行库需要重启程序才生效；状态栏会提示。
 - DirectML 不可用（系统太旧/驱动不支持/下载损坏）时会自动回退 CPU，并在状态栏说明；取消勾选 GPU 即恢复 CPU，不需要删除下载的文件。
-- 下载源默认是清华镜像，失败会自动尝试官方 PyPI；下载后不会上传任何数据。
+- 下载源默认是清华镜像，失败会自动尝试官方 PyPI；下载会校验 PyPI 提供的 SHA-256，下载后不会上传任何数据。
+
+**新机器 / 换机注意事项**
+
+- OCR 模型、字典和 CPU 版 ONNX Runtime 都内嵌在 `mouseclick.exe` 里；新机器不需要安装 Python、ONNX Runtime 或模型文件，首次使用 OCR 时自动释放到 `%LOCALAPPDATA%\mouseclick\ocr` 和 `runtime`，并写入一次性完成标记。
+- GPU 运行库是可选的：勾选 GPU 并保存时才会联网下载到 `runtime\gpu`，识别模型仍然与 CPU 共用。下载失败或 DirectML 不可用会自动回退 CPU，不影响基本 OCR。
+- 从旧机器复制 `config.json` 时，如果里面的 GPU 运行库路径在新机器上不存在，启动时会自动清空该路径并回退 CPU；打开「OCR 引擎设置」保存一次即可重新下载。
+- 程序本身仍需要原有的 LCL/ENERGY 运行时 `libenergy-amd64.dll` 放在 exe 同目录；这不是 OCR 新增的依赖。
 
 **保存 / 导入 OCR 配置**
 

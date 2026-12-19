@@ -515,6 +515,7 @@ func (m *TForm1) applyConfig(cfg appConfig) {
 	m.ocrRegions = cloneOCRRegions(cfg.OCRRegions)
 	m.ocrCond = cfg.OCRCondition.clone()
 	m.applyOCREngineSettings(cfg.OCR)
+	cfg.OCR = m.ocrEngine // 本机无法使用的 GPU 运行库路径会被清空
 	setInputRouteByName(cfg.InputMode)
 	m.syncRouteCombos(cfg.InputMode)
 	m.applyModeUI()
@@ -570,6 +571,7 @@ func (m *TForm1) applyModeUI() {
 	if script {
 		m.hideOCRConditionSettings()
 		m.hideOCREngineSettings()
+		m.layoutOCRConditionRow(0) // 脚本模式隐藏 OCR 行和状态行
 		m.lastOCRHintKey = ""
 		m.showSeqMode(true)
 		m.layoutSeqWindow()
@@ -689,6 +691,10 @@ func (m *TForm1) syncButton() {
 }
 
 func (m *TForm1) toggle() {
+	if m.gpuDownloading {
+		m.showHint("GPU 运行库下载中，请稍候再开始", true)
+		return
+	}
 	if m.isScriptMode() {
 		if m.calib != nil {
 			m.cancelCalib()

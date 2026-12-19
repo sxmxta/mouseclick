@@ -254,10 +254,25 @@ func ocrBuildInitMarker(cfg OCRConfig) (*ocrInitMarker, error) {
 			}
 		}
 	} else {
-		providers := filepath.Join(rtDir, "onnxruntime_providers_shared.dll")
-		if st, err := os.Stat(providers); err == nil && !st.IsDir() && st.Size() > 0 {
-			if err := add(providers, "ONNX Runtime providers_shared"); err != nil {
-				return nil, err
+		// 外部运行时（常见是 DirectML 版 ONNX Runtime）：把同目录的 companion DLL
+		// 一并记入标记，避免 DirectML.dll/VC++ 运行库缺失时标记仍然“有效”。
+		companions := []struct {
+			name  string
+			label string
+		}{
+			{"onnxruntime_providers_shared.dll", "ONNX Runtime providers_shared"},
+			{"DirectML.dll", "DirectML"},
+			{"msvcp140.dll", "VC++ 运行时 msvcp140.dll"},
+			{"msvcp140_1.dll", "VC++ 运行时 msvcp140_1.dll"},
+			{"vcruntime140.dll", "VC++ 运行时 vcruntime140.dll"},
+			{"vcruntime140_1.dll", "VC++ 运行时 vcruntime140_1.dll"},
+		}
+		for _, c := range companions {
+			p := filepath.Join(rtDir, c.name)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 0 {
+				if err := add(p, c.label); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
