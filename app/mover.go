@@ -17,6 +17,7 @@ const (
 	moveHoldTickMs   = 120  // 按住走位：读坐标/换方向档的节拍
 	moveHoldStuckMs  = 1000 // 按住后坐标多久不变就认为被挡
 	moveEscapeTryMs  = 1800 // 卡住后单个方向的试走时长（够它放开跑一段）
+	moveNearWaitMs   = 700  // 精确点击后盯坐标变化的最长时间（走动立即继续，不干等）
 	moveRunDistUnits = 3    // 坐标差大于它用右键「跑」，否则左键「走」微调
 	moveRunBackUnits = 4    // 从「走」回「跑」的滞回（坐标格），避免边界来回换键
 	moveCursorAimPx  = 110  // 光标离角色身体中心约 110 像素
@@ -26,6 +27,10 @@ const (
 	calibSleepChunk  = 40 * time.Millisecond
 	calibProbeWaitMs = 3200
 )
+
+// moveEscapeOrder 卡住后 8 方向探测的顺序：先目标方向两侧各一档（+45°、-45°），
+// 再逐档外扩。哪边通先走哪边，不用像单向绕行那样最多试满 7 个方向才轮到另一侧。
+var moveEscapeOrder = [8]int{1, -1, 2, -2, 3, -3, 4, -4}
 
 // ---------- 校准任务 ----------
 
@@ -407,13 +412,17 @@ func (r *runner) execMoveHold(stop <-chan struct{}, st seqStep, v visionConfig) 
 	pressCount := 0     // 按压次数（用于验证是否被中途松开）
 	lowStreak := 0      // 连续两拍“3 格内”才从跑切换到走
 	// 卡住时的 8 方向探测：escTrial=正在试某个方向；escActive=该方向能走、沿它继续绕；
-	// escIdx=当前方向档（0=右，顺时针每档 45°）；escTried=本轮已试方向数
+	// escIdx=当前方向档（0=右，顺时针每档 45°）；escStep=本轮探测已试的偏移档序号
 	escTrial := false
 	escActive := false
 	escIdx := 0
-	escTried := 0
+	escStep := 0
+	escBase := 0 // 本轮探测的基准档（卡住时的目标方向）
 	var escDeadline time.Time
-	nearStalls := 0 // 目标附近连续卡住次数（走动即清零）
+	nearStalls := 0         // 目标附近连续卡住次数（走动即清零）
+	clickTries := 0         // 连续精确点击后坐标没动几次（走动即清零；2 次没动就改走 8 方向探测）
+	bestDist := math.Inf(1) // 走到现在离目标最近的距离（坐标格）
+	bestSame := 0           // 连续多少次卡住没有刷新最近距离（绕圈=净进展为零）
 	var lastSX, lastSY int32
 	lastMoveAt := time.Now()
 	errStreak := 0
@@ -437,37 +446,32 @@ func (r *runner) execMoveHold(stop <-chan struct{}, st seqStep, v visionConfig) 
 		}
 	}()
 
-	// 光标离角色身体中心约 110 像素（脚点上方 24px）；8 方向取整带滞回：方向没偏出半档 + 余量就不换档，
-	// 防止目标方向在档位边界附近抖动时鼠标左右乱跳
-	var lastDirK float64 = math.NaN()
-	aimPoint := func(px, py, distPx float64) (int32, int32, float64, bool) {
-		aim := distPx
-		if aim > moveCursorAimPx {
-			aim = moveCursorAimPx
-		}
-		ux, uy := 1.0, 0.0
-		if distPx > 0 {
-			ux, uy = px/distPx, py/distPx
-		}
+	// 在【游戏坐标空间】取 8 方向（与客户端判定一致），再经校准矩阵换算成像素摆光标：
+	// 校准矩阵可能非等比（X、Y 每格像素不同），按屏幕角度取方向会偏。
+	// 方向本身就是 45° 量化档，量化即平滑，不再加「保持上一档」的滞回，否则转向会迟一整档。
+	// 返回屏幕像素方向角，供每拍推 4px 真实鼠标用，与准星方向严格一致。
+	aimPoint := func(dxu, dyu float64) (int32, int32, float64, bool) {
 		step := math.Pi / 4
 		var k float64
 		if escTrial || escActive {
-			k = float64(escIdx) * step // 绕行：绝对方向档，不看目标
+			k = float64(escIdx) * step // 绕行：绝对方向档（坐标空间），不看目标
 		} else {
-			k = math.Round(math.Atan2(uy, ux)/step) * step
+			k = math.Round(math.Atan2(dyu, dxu)/step) * step
 		}
-		if !math.IsNaN(lastDirK) {
-			d := math.Abs(math.Atan2(math.Sin(k-lastDirK), math.Cos(k-lastDirK)))
-			if d < step*1.15 {
-				k = lastDirK // 没明显偏出当前档位：保持不动，避免来回跳
-			}
+		pux, puy, ok := v.worldToScreen(math.Cos(k), math.Sin(k))
+		if !ok {
+			return 0, 0, k, false
 		}
-		lastDirK = k
-		cx := v.AnchorX + math.Cos(k)*aim
-		cy := v.AnchorY - moveAimLiftPx + math.Sin(k)*aim
+		unitLen := math.Hypot(pux, puy)
+		if unitLen < 1e-6 {
+			return 0, 0, k, false
+		}
+		scale := moveCursorAimPx / unitLen // 光标离身体中心固定约 110 像素
+		cx := v.AnchorX + pux*scale
+		cy := v.AnchorY - moveAimLiftPx + puy*scale
 		cx = math.Max(moveMarginPx, math.Min(float64(cw-moveMarginPx), cx))
 		cy = math.Max(moveMarginPx, math.Min(float64(ch-moveMarginPx), cy))
-		return int32(math.Round(cx)), int32(math.Round(cy)), k, true
+		return int32(math.Round(cx)), int32(math.Round(cy)), math.Atan2(puy, pux), true
 	}
 
 	for iter := 0; ; iter++ {
@@ -494,11 +498,6 @@ func (r *runner) execMoveHold(stop <-chan struct{}, st seqStep, v visionConfig) 
 				return false
 			}
 			hwnd = h
-			if !messageModeCanRun() && !foregroundIsWindow(hwnd) {
-				release()
-				r.moveFail("游戏不在前台，自动走到坐标中止（避免把点击发给别的窗口）")
-				return false
-			}
 			w, hh, okc := clientSize(hwnd)
 			if !okc {
 				release()
@@ -507,6 +506,13 @@ func (r *runner) execMoveHold(stop <-chan struct{}, st seqStep, v visionConfig) 
 			}
 			cw, ch = w, hh
 		}
+		// 每拍都核对前台窗口（查一次 API 很便宜）：焦点被抢后最多 1 拍（120ms）就停，
+		// 不会像原来那样最长 1 秒都在往别的窗口发点击
+		if !messageModeCanRun() && !foregroundIsWindow(hwnd) {
+			release()
+			r.moveFail("游戏不在前台，自动走到坐标中止（避免把点击发给别的窗口）")
+			return false
+		}
 		x, y, _, err := readScreenCoords(v)
 		if err == nil {
 			errStreak = 0
@@ -514,6 +520,7 @@ func (r *runner) execMoveHold(stop <-chan struct{}, st seqStep, v visionConfig) 
 				curX, curY = x, y
 				lastMoveAt = time.Now()
 				nearStalls = 0
+				clickTries = 0
 				if escTrial {
 					// 试探方向能走：锁定这个方向继续绕，直到它也走不动
 					escTrial = false
@@ -554,12 +561,6 @@ func (r *runner) execMoveHold(stop <-chan struct{}, st seqStep, v visionConfig) 
 			lastMoveAt = time.Now()
 			continue
 		}
-		px, py, okm := v.worldToScreen(dx, dy)
-		if !okm {
-			release()
-			r.moveFail("移动校准数据无效，请重新校准")
-			return false
-		}
 		// 换键距离：X、Y 一起算（欧氏距离）。连续两拍确认才从跑切到走，
 		// 避免一次误读把整段远路锁成走路；回到 4 格外立即恢复跑。
 		cdist := math.Hypot(dx, dy)
@@ -591,11 +592,28 @@ func (r *runner) execMoveHold(stop <-chan struct{}, st seqStep, v visionConfig) 
 		}
 		if stuck {
 			release()
+			// 净进展检测：绕障碍不刷新“最近距离”说明在绕圈（净进展为零），别无限兜圈
+			if cdist < bestDist-0.01 {
+				bestDist = cdist
+				bestSame = 1
+			} else {
+				bestSame++
+			}
+			if abs32(st.X-curX) <= 1 && abs32(st.Y-curY) <= 1 && bestSame >= 2 {
+				slogf("自动走到坐标完成：已到目标附近，当前 (%d,%d)，目标 (%d,%d)（最后 1 格内视为到达）", curX, curY, st.X, st.Y)
+				r.setMoveInfo(fmt.Sprintf("已到达附近 (%d,%d)", curX, curY))
+				r.clickCnt.Add(1)
+				return true
+			}
+			if bestSame >= 10 {
+				r.moveFail("连续多次尝试都没有更靠近目标：目标周围可能被挡，或校准有偏差；可把这一步的误差改成 1 再试")
+				return false
+			}
 			switch {
 			case escTrial:
-				// 该方向试走超时仍没动：换下一档
-				escTried++
-				if escTried >= 8 {
+				// 该方向试走超时仍没动：换下一个偏移档（+45°、-45°、+90°、-90°…交替向外）
+				escStep++
+				if escStep >= len(moveEscapeOrder) {
 					if abs32(st.X-curX) <= 1 && abs32(st.Y-curY) <= 1 {
 						slogf("自动走到坐标完成：已到目标附近，当前 (%d,%d)，目标 (%d,%d)（八个方向都被挡）", curX, curY, st.X, st.Y)
 						r.setMoveInfo(fmt.Sprintf("已到达附近 (%d,%d)", curX, curY))
@@ -605,17 +623,68 @@ func (r *runner) execMoveHold(stop <-chan struct{}, st seqStep, v visionConfig) 
 					r.moveFail("八个方向都走不动：角色周围被挡住了，换个位置或挪开障碍再试")
 					return false
 				}
-				escIdx = (escIdx + 1) % 8
+				escIdx = ((escBase+moveEscapeOrder[escStep])%8 + 8) % 8
 				escDeadline = time.Now().Add(moveEscapeTryMs)
-				lastDirK = math.NaN()
-				slogf("该方向不通，改试下一个方向 %d°", escIdx*45)
+				slogf("该方向不通，改试 %d°（相对目标 %+d 档）", escIdx*45, moveEscapeOrder[escStep])
 			case escActive:
 				// 这条绕行路走到头了：回目标方向重新判断
 				escActive = false
-				lastDirK = math.NaN()
 				slogf("绕行方向走不动了，回到目标方向")
 			default:
 				nearStalls++
+				// 最后 3 格：贴脸时按住方向常踏不进目标格（表现为绕圈），
+				// 改为精确点击收尾：直接点向目标像素（客户端会自己寻路），点完马上盯坐标变化，
+				// 走动就立刻进下一拍，不用再干等 1 秒的按住卡住判定。
+				// 连续两次点击都没走动就不再硬点，落到下面的 8 方向探测绕过去。
+				if cdist <= float64(moveRunDistUnits) && clickTries < 2 {
+					if tpx, tpy, okw := v.worldToScreen(dx, dy); okw {
+						ccx := v.AnchorX + tpx
+						ccy := v.AnchorY + tpy
+						ccx = math.Max(moveMarginPx, math.Min(float64(cw-moveMarginPx), ccx))
+						ccy = math.Max(moveMarginPx, math.Min(float64(ch-moveMarginPx), ccy))
+						if sx, sy, okc := clientToScreenPoint(hwnd, int32(math.Round(ccx)), int32(math.Round(ccy))); okc {
+							pointerMoveTo(sx, sy)
+							if code := sleepGuard(stop, cursorSettleDelay); code != guardOK {
+								r.setStopReason(code)
+								return false
+							}
+							if pointerDownAt(btnLeft, sx, sy) {
+								if code := sleepGuard(stop, moveClickHoldMs*time.Millisecond); code != guardOK {
+									pointerUpAt(btnLeft, sx, sy)
+									r.setStopReason(code)
+									return false
+								}
+								if !pointerUpAt(btnLeft, sx, sy) {
+									r.moveFail("精确点击抬起失败：" + injectFailHint())
+									return false
+								}
+								slogf("目标附近精确点击：(%d,%d) → (%d,%d)，点击屏幕 (%d,%d)", curX, curY, st.X, st.Y, sx, sy)
+								lastMoveAt = time.Now()
+								moved := false
+								waitTill := time.Now().Add(moveNearWaitMs * time.Millisecond)
+								for time.Now().Before(waitTill) {
+									if code := sleepGuard(stop, 100*time.Millisecond); code != guardOK {
+										r.setStopReason(code)
+										return false
+									}
+									nx, ny, _, ierr := readScreenCoords(v)
+									if ierr == nil && (nx != curX || ny != curY) {
+										curX, curY = nx, ny
+										lastMoveAt = time.Now()
+										nearStalls = 0
+										clickTries = 0
+										moved = true
+										break
+									}
+								}
+								if !moved {
+									clickTries++
+								}
+								continue
+							}
+						}
+					}
+				}
 				if cdist <= float64(moveRunDistUnits)+1 && nearStalls >= 3 &&
 					abs32(st.X-curX) <= 1 && abs32(st.Y-curY) <= 1 {
 					slogf("自动走到坐标完成：已到目标附近，当前 (%d,%d)，目标 (%d,%d)（附近被挡）", curX, curY, st.X, st.Y)
@@ -624,13 +693,12 @@ func (r *runner) execMoveHold(stop <-chan struct{}, st seqStep, v visionConfig) 
 					return true
 				}
 				step := math.Pi / 4
-				tgtIdx := int(math.Round(math.Atan2(py, px) / step))
-				escIdx = (((tgtIdx%8)+8)%8 + 1) % 8
+				escBase = int(math.Round(math.Atan2(dy, dx) / step))
+				escStep = 0
+				escIdx = ((escBase+moveEscapeOrder[0])%8 + 8) % 8
 				escTrial = true
-				escTried = 0
 				escDeadline = time.Now().Add(moveEscapeTryMs)
-				lastDirK = math.NaN()
-				slogf("被挡住：开始 8 方向探测，先试 %d°（每个方向最多试 1.8 秒）", escIdx*45)
+				slogf("被挡住：开始 8 方向探测（±45° 两侧交替向外，每个方向最多试 1.8 秒），先试 %d°", escIdx*45)
 			}
 			if code := sleepGuard(stop, 150*time.Millisecond); code != guardOK {
 				r.setStopReason(code)
@@ -643,7 +711,7 @@ func (r *runner) execMoveHold(stop <-chan struct{}, st seqStep, v visionConfig) 
 		if desired == btnLeft {
 			mode = "走"
 		}
-		cx, cy, dirK, okp := aimPoint(px, py, math.Hypot(px, py))
+		cx, cy, dirK, okp := aimPoint(dx, dy)
 		if !okp {
 			release()
 			r.moveFail("移动校准数据无效，请重新校准")
@@ -701,8 +769,8 @@ func (r *runner) execMoveClick(stop <-chan struct{}, st seqStep) bool {
 		r.moveFail("还没绑定游戏窗口（先在「输入方式」行点『绑定窗口』）")
 		return false
 	}
-	if !v.regionReady() || len(v.Glyphs) == 0 {
-		r.moveFail("坐标区或字形还没准备好（先『框选坐标位置』）")
+	if !v.coordsReady() {
+		r.moveFail("坐标区还没准备好（先『框选坐标位置』）")
 		return false
 	}
 	if !v.Calibrated {
