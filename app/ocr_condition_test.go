@@ -16,7 +16,7 @@ func TestOCRConditionDefaults(t *testing.T) {
 	if cfg.Enabled {
 		t.Fatalf("默认应关闭条件")
 	}
-	if cfg.CaptureDelayMs != ocrCondDefaultCaptureDelayMs || cfg.RetryDelayMs != ocrCondDefaultRetryDelayMs {
+	if cfg.RetryDelayMs != ocrCondDefaultRetryDelayMs {
 		t.Fatalf("默认延迟不对: %+v", cfg)
 	}
 	if len(cfg.Rules) != 0 {
@@ -58,13 +58,12 @@ func TestOCRConditionRuleNormalization(t *testing.T) {
 
 func TestOCRConditionConfigNormalization(t *testing.T) {
 	cfg := ocrConditionConfig{
-		Enabled:        true,
-		RegionID:       " r1 ",
-		CaptureDelayMs: 1,
-		RetryDelayMs:   99999,
-		Rules:          []ocrConditionRule{{Attribute: " A ", Value: " 1 "}},
+		Enabled:      true,
+		RegionID:     " r1 ",
+		RetryDelayMs: 99999,
+		Rules:        []ocrConditionRule{{Attribute: " A ", Value: " 1 "}},
 	}.normalized()
-	if cfg.RegionID != "r1" || cfg.CaptureDelayMs != ocrCondMinDelayMs || cfg.RetryDelayMs != ocrCondMaxDelayMs {
+	if cfg.RegionID != "r1" || cfg.RetryDelayMs != ocrCondMaxDelayMs {
 		t.Fatalf("Config 归一化不正确: %+v", cfg)
 	}
 	if len(cfg.Rules) != 1 || cfg.Rules[0].Attribute != "A" || cfg.Rules[0].Value != "1" || cfg.Rules[0].Match != ocrCondMatchExact || cfg.Rules[0].Op != ocrCondOpGe {
@@ -81,8 +80,7 @@ func TestOCRConditionOldConfigCompatibility(t *testing.T) {
 	if cfg.OCRCondition.Enabled {
 		t.Fatalf("旧配置缺字段时条件必须关闭")
 	}
-	if cfg.OCRCondition.CaptureDelayMs != ocrCondDefaultCaptureDelayMs ||
-		cfg.OCRCondition.RetryDelayMs != ocrCondDefaultRetryDelayMs {
+	if cfg.OCRCondition.RetryDelayMs != ocrCondDefaultRetryDelayMs {
 		t.Fatalf("旧配置缺字段时延迟应回退默认: %+v", cfg.OCRCondition)
 	}
 	if len(cfg.OCRRegions) != 0 {
@@ -91,7 +89,7 @@ func TestOCRConditionOldConfigCompatibility(t *testing.T) {
 
 	// 完全零值也要洗成可用默认值
 	zero := (ocrConditionConfig{}).normalized()
-	if zero.CaptureDelayMs != ocrCondDefaultCaptureDelayMs || zero.RetryDelayMs != ocrCondDefaultRetryDelayMs {
+	if zero.RetryDelayMs != ocrCondDefaultRetryDelayMs {
 		t.Fatalf("零值配置延迟回退默认失败: %+v", zero)
 	}
 }
@@ -104,10 +102,9 @@ func TestOCRConditionConfigJSONRoundTrip(t *testing.T) {
 			{ID: "r2", Name: "背包", X: 10, Y: 30, W: 200, H: 100},
 		},
 		OCRCondition: ocrConditionConfig{
-			Enabled:        true,
-			RegionID:       "r1",
-			CaptureDelayMs: 250,
-			RetryDelayMs:   300,
+			Enabled:      true,
+			RegionID:     "r1",
+			RetryDelayMs: 300,
 			Rules: []ocrConditionRule{
 				{Attribute: "开天斩等级", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "127"},
 				{Attribute: "魔法恢复", Match: ocrCondMatchContains, Op: ocrCondOpGe, Value: "19%"},

@@ -245,6 +245,7 @@ func (m *TForm1) OnFormCreate(sender lcl.IObject) {
 	m.engine.setButton(btnLeft)
 	m.initSequenceUI()
 	m.initOCRConditionUI()
+	m.engine.setCondStatusListener(m.requestOCRStatusRefresh)
 	m.applyConfig(loadAppConfig())
 
 	m.RadioLeft.SetOnClick(func(lcl.IObject) { m.syncButton(); m.rememberButton() })

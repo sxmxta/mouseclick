@@ -27,8 +27,7 @@ type ocrConditionUI struct {
 	ocrRegions []ocrRegion
 	ocrCond    ocrConditionConfig
 
-	lastOCRHintKey     string
-	lastOCRStatusClick int64
+	lastOCRHintKey string
 
 	ocrSettingsForm lcl.IForm
 	ocrDraftRegions []ocrRegion
@@ -42,7 +41,6 @@ type ocrConditionUI struct {
 	ocrBtnRegionRedo   lcl.IButton
 	ocrBtnRegionRename lcl.IButton
 	ocrBtnRegionDel    lcl.IButton
-	ocrEditDelay       lcl.IEdit
 	ocrEditRetry       lcl.IEdit
 	ocrRuleList        lcl.IListBox
 	ocrEditAttr        lcl.IEdit
@@ -89,7 +87,7 @@ func (m *TForm1) initOCRConditionUI() {
 	btn.SetWidth(64)
 	btn.SetParent(m)
 	btn.SetVisible(false)
-	btn.SetHint("管理识别区域、点击后截图延迟、匹配规则和测试识别")
+	btn.SetHint("管理识别区域、稳定等待、匹配规则和测试识别")
 	btn.SetShowHint(true)
 	btn.SetOnClick(func(lcl.IObject) { m.openOCRConditionSettings() })
 	m.BtnOCRSetup = btn
@@ -156,7 +154,7 @@ func (m *TForm1) refreshOCRConditionUI() {
 	running := m.engine.state() != stateStopped || m.run.state() != stateStopped
 	m.CheckOCR.SetEnabled(!running)
 	m.BtnOCRSetup.SetEnabled(!running)
-	m.refreshOCRStatus(m.engine.state(), m.engine.clicks())
+	m.refreshOCRStatus(m.engine.state())
 }
 
 func (m *TForm1) persistOCRCondition() {
@@ -223,9 +221,9 @@ func (m *TForm1) prepareOCRStart() (*ocrConditionStart, string) {
 	if err != nil {
 		return nil, "OCR 初始化失败：" + err.Error()
 	}
-	slogf("OCR 停止条件启动：区域 %s(%d,%d %d×%d)，截图延迟 %d ms，补偿 %d ms，规则 %d 条",
+	slogf("OCR 停止条件启动：区域 %s(%d,%d %d×%d)，稳定等待 %d ms，规则 %d 条",
 		region.Name, region.X, region.Y, region.W, region.H,
-		m.ocrCond.CaptureDelayMs, m.ocrCond.RetryDelayMs, len(m.ocrCond.Rules))
+		m.ocrCond.RetryDelayMs, len(m.ocrCond.Rules))
 	return &ocrConditionStart{
 		cfg:           m.ocrCond.clone(),
 		region:        region,
@@ -243,10 +241,26 @@ func ocrStatusShort(s string, max int) string {
 	return s
 }
 
+// requestOCRStatusRefresh 把 OCR 状态变化异步投递到 UI 线程刷新。
+// 由连点引擎在任意 goroutine 调用；LCL 的异步队列保证控件更新只发生在主线程。
+func (m *TForm1) requestOCRStatusRefresh() {
+	if m == nil {
+		return
+	}
+	lcl.RunOnMainThreadAsync(func(id uint32) {
+		if m.runtimeReleased || m.LabelOCRStatus == nil {
+			return
+		}
+		state := m.engine.state()
+		m.refreshOCRStatus(state)
+		m.refreshOCRHint(state, m.engine.clicks())
+	})
+}
+
 // refreshOCRStatus 在主界面 OCR 行下面显示稳定的分步状态：
-// 点击完成 → 等待截图 → 截图中 → 补偿等待 → 识别中 → 判定结果。
+// 点击完成 → 截图中 → 等待画面变化 → 等待稳定 → 识别中 → 判定结果。
 // 底部提示只显示开始/停止/失败结果，不再随阶段来回切换。
-func (m *TForm1) refreshOCRStatus(state runState, clicked int64) {
+func (m *TForm1) refreshOCRStatus(state runState) {
 	if m.LabelOCRStatus == nil {
 		return
 	}
@@ -261,7 +275,11 @@ func (m *TForm1) refreshOCRStatus(state runState, clicked int64) {
 	color := colors.RGBToColor(110, 110, 110)
 	last := ""
 	if st.HasEval && st.Total > 0 {
-		last = fmt.Sprintf("（上次 %d/%d）", st.Passed, st.Total)
+		if st.Passed < st.Total {
+			last = fmt.Sprintf("（上次未满足 %d/%d）", st.Passed, st.Total)
+		} else {
+			last = "（上次满足）"
+		}
 	}
 	switch state {
 	case stateArming:
@@ -271,12 +289,7 @@ func (m *TForm1) refreshOCRStatus(state runState, clicked int64) {
 		if st.Running {
 			switch {
 			case st.Phase != ocrCondPhaseIdle:
-				if st.Phase == ocrCondPhaseWaitCapture && clicked != m.lastOCRStatusClick {
-					m.lastOCRStatusClick = clicked
-					text = "OCR：点击完成 · 等待截图" + last
-				} else {
-					text = "OCR：" + ocrConditionPhaseLabel(st.Phase) + last
-				}
+				text = "OCR：" + ocrConditionPhaseLabel(st.Phase) + last
 				color = colors.RGBToColor(0, 90, 190)
 			case st.HasEval && st.Passed < st.Total:
 				text = fmt.Sprintf("OCR：判定未满足（%d/%d）", st.Passed, st.Total)
@@ -290,7 +303,6 @@ func (m *TForm1) refreshOCRStatus(state runState, clicked int64) {
 			}
 		}
 	case stateStopped:
-		m.lastOCRStatusClick = clicked
 		switch st.StopKind {
 		case ocrCondStopMatched:
 			text = "OCR：条件已满足，连点已停止"
@@ -447,13 +459,12 @@ func (m *TForm1) ensureOCRConditionSettings() {
 	m.ocrRegionCombo.SetHint("条件运行时截取这个区域")
 	m.ocrRegionCombo.SetShowHint(true)
 
-	m.seqLabel(p, "点击后截图延迟 (ms)", 12, 214, 155)
-	m.ocrEditDelay = m.seqEdit(p, "", 170, 208, 60)
-	m.ocrEditDelay.SetMaxLength(4)
-	m.seqLabel(p, "补偿等待 (ms)", 246, 214, 100)
-	m.ocrEditRetry = m.seqEdit(p, "", 350, 208, 60)
+	m.seqLabel(p, "稳定等待 (ms)", 12, 214, 100)
+	m.ocrEditRetry = m.seqEdit(p, "", 116, 208, 60)
 	m.ocrEditRetry.SetMaxLength(4)
-	delayTip := m.seqLabel(p, "范围 50–5000", 420, 214, 110)
+	m.ocrEditRetry.SetHint("画面变化后连续多久没有新变化才认为稳定并识别；范围 50–5000ms")
+	m.ocrEditRetry.SetShowHint(true)
+	delayTip := m.seqLabel(p, "范围 50–5000", 190, 214, 110)
 	delayTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
 
 	rulesHead := m.seqLabel(p, "② 匹配规则（全部满足才停止）", 12, 246, ocrSetWidth-24)
@@ -580,7 +591,6 @@ func (m *TForm1) resetOCRSettingsDraft() {
 	m.ocrDraftCond = m.ocrCond.clone()
 	m.ocrRuleEditing = -1
 	m.ocrNameEdit.SetText("")
-	m.ocrEditDelay.SetText(strconv.Itoa(m.ocrDraftCond.CaptureDelayMs))
 	m.ocrEditRetry.SetText(strconv.Itoa(m.ocrDraftCond.RetryDelayMs))
 	m.ocrEditAttr.SetText("")
 	m.ocrComboMatch.SetItemIndex(0)
@@ -1068,15 +1078,11 @@ func (m *TForm1) buildOCRConditionDraft() ([]ocrRegion, ocrConditionConfig, erro
 	draft := m.ocrDraftCond.clone()
 	// 启用开关只由主界面复选框控制；设置窗口只保存区域/延迟/规则，避免草稿里的旧开关状态覆盖主界面。
 	draft.Enabled = m.ocrCond.Enabled
-	delay, err := m.parseOCRDelayEdit(m.ocrEditDelay, ocrCondDefaultCaptureDelayMs)
-	if err != nil {
-		return nil, draft, fmt.Errorf("点击后截图延迟无效：%v", err)
-	}
 	retry, err := m.parseOCRDelayEdit(m.ocrEditRetry, ocrCondDefaultRetryDelayMs)
 	if err != nil {
-		return nil, draft, fmt.Errorf("补偿等待无效：%v", err)
+		return nil, draft, fmt.Errorf("稳定等待无效：%v", err)
 	}
-	draft.CaptureDelayMs, draft.RetryDelayMs = delay, retry
+	draft.RetryDelayMs = retry
 	if idx := int(m.ocrRegionCombo.ItemIndex()); idx >= 0 && idx < len(m.ocrDraftRegions) {
 		draft.RegionID = m.ocrDraftRegions[idx].ID
 	}
@@ -1113,6 +1119,6 @@ func (m *TForm1) saveOCRConditionDraft() {
 	m.persistOCRCondition()
 	m.refreshOCRConditionUI()
 	m.setOCRDraftError("已保存，下一次开始连点生效", false)
-	slogf("OCR 停止条件配置已保存：区域 %d 个，规则 %d 条，延迟 %d/%d ms",
-		len(m.ocrRegions), len(m.ocrCond.Rules), m.ocrCond.CaptureDelayMs, m.ocrCond.RetryDelayMs)
+	slogf("OCR 停止条件配置已保存：区域 %d 个，规则 %d 条，稳定等待 %d ms",
+		len(m.ocrRegions), len(m.ocrCond.Rules), m.ocrCond.RetryDelayMs)
 }

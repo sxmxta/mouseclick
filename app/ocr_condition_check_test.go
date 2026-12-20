@@ -36,9 +36,8 @@ func ocrTestBlankImage(w, h int, v uint8) *image.Gray {
 
 func ocrTestCondition(rules ...ocrConditionRule) ocrConditionConfig {
 	return ocrConditionConfig{
-		CaptureDelayMs: ocrCondDefaultCaptureDelayMs,
-		RetryDelayMs:   ocrCondDefaultRetryDelayMs,
-		Rules:          rules,
+		RetryDelayMs: ocrCondDefaultRetryDelayMs,
+		Rules:        rules,
 	}.normalized()
 }
 
@@ -79,11 +78,12 @@ func ocrTestCaptureVariant(variant int, calls *int) ocrCaptureFunc {
 	}
 }
 
-func ocrTestSleepRecorder(out *[]time.Duration) ocrSleepFunc {
-	return func(stop <-chan struct{}, d time.Duration) bool {
-		*out = append(*out, d)
-		return true
-	}
+// ocrTestUseFastTiming 缩短等待画面变化/稳定的时序，避免单测真的等 5 秒。
+func ocrTestUseFastTiming(ck *ocrConditionChecker) {
+	ck.pollInterval = 2 * time.Millisecond
+	ck.responseTimeout = 30 * time.Millisecond
+	ck.cfg.RetryDelayMs = 8 // 稳定窗口 8ms
+	ck.stableMax = 80 * time.Millisecond
 }
 
 func ocrCondWait(t *testing.T, d time.Duration, fn func() bool, what string) {
@@ -100,14 +100,12 @@ func ocrCondWait(t *testing.T, d time.Duration, fn func() bool, what string) {
 
 func TestOCRConditionCheckFirstRun(t *testing.T) {
 	captures, recognizes := 0, 0
-	var sleeps []time.Duration
 	ck := newOCRConditionChecker(ocrTestCondition(ocrTestMatchRule()...), ocrTestRegion(),
 		ocrTestCaptureVariant(0, &captures),
 		func(img image.Image) ([]OCRLine, error) {
 			recognizes++
 			return ocrTestFrameLine(), nil
 		})
-	ck.sleep = ocrTestSleepRecorder(&sleeps)
 
 	res := ck.Check(nil)
 	if res.Outcome != ocrCheckMatched {
@@ -115,9 +113,6 @@ func TestOCRConditionCheckFirstRun(t *testing.T) {
 	}
 	if captures != 1 || recognizes != 1 {
 		t.Fatalf("首帧应截图一次、OCR 一次: capture=%d ocr=%d", captures, recognizes)
-	}
-	if len(sleeps) != 1 || sleeps[0] != 250*time.Millisecond {
-		t.Fatalf("首帧只应等待点击后截图延迟: %v", sleeps)
 	}
 	if !res.OCRUsed || res.CacheHit {
 		t.Fatalf("首帧应为真实 OCR: %+v", res)
@@ -135,7 +130,6 @@ func TestOCRConditionCheckFirstRun(t *testing.T) {
 func TestOCRConditionCheckChangedImmediate(t *testing.T) {
 	captures, recognizes := 0, 0
 	variant := 0
-	var sleeps []time.Duration
 	ck := newOCRConditionChecker(ocrTestCondition(ocrTestNoMatchRule()...), ocrTestRegion(),
 		func(x, y, w, h int32) (*image.Gray, error) {
 			captures++
@@ -145,64 +139,59 @@ func TestOCRConditionCheckChangedImmediate(t *testing.T) {
 			recognizes++
 			return ocrTestFrameLine(), nil
 		})
-	ck.sleep = ocrTestSleepRecorder(&sleeps)
+	ocrTestUseFastTiming(ck)
 
 	if res := ck.Check(nil); res.Outcome != ocrCheckContinue {
 		t.Fatalf("首次应未满足并继续: %+v", res)
 	}
 	variant = 1
 	res := ck.Check(nil)
-	if res.Outcome != ocrCheckContinue || res.CacheHit {
-		t.Fatalf("画面变化应重新 OCR: %+v", res)
+	if res.Outcome != ocrCheckContinue || res.CacheHit || !res.OCRUsed {
+		t.Fatalf("画面变化稳定后应重新 OCR: %+v", res)
 	}
 	if recognizes != 2 {
 		t.Fatalf("变化后应再次 OCR: %d", recognizes)
 	}
-	if captures != 2 {
-		t.Fatalf("变化时只截图一次: %d", captures)
-	}
-	if len(sleeps) != 2 || sleeps[0] != 250*time.Millisecond || sleeps[1] != 250*time.Millisecond {
-		t.Fatalf("画面变化不应进入补偿等待: %v", sleeps)
+	if captures < 3 {
+		t.Fatalf("变化后应至少再截一张确认稳定: %d", captures)
 	}
 }
 
-func TestOCRConditionCheckUnchangedRetrySame(t *testing.T) {
+func TestOCRConditionCheckNoChangeNoResponse(t *testing.T) {
 	captures, recognizes := 0, 0
-	var sleeps []time.Duration
 	ck := newOCRConditionChecker(ocrTestCondition(ocrTestNoMatchRule()...), ocrTestRegion(),
 		ocrTestCaptureVariant(0, &captures),
 		func(img image.Image) ([]OCRLine, error) {
 			recognizes++
 			return ocrTestFrameLine(), nil
 		})
-	ck.sleep = ocrTestSleepRecorder(&sleeps)
+	ocrTestUseFastTiming(ck)
 
 	if res := ck.Check(nil); res.Outcome != ocrCheckContinue {
 		t.Fatalf("首次应未满足: %+v", res)
 	}
 	res := ck.Check(nil)
-	if res.Outcome != ocrCheckContinue || !res.CacheHit || res.OCRUsed {
-		t.Fatalf("补拍仍相同应命中缓存: %+v", res)
+	if res.Outcome != ocrCheckNoResponse {
+		t.Fatalf("画面一直不变应返回无响应: %+v", res)
+	}
+	if !strings.Contains(res.Reason, "无变化") {
+		t.Fatalf("无响应原因不对: %q", res.Reason)
 	}
 	if recognizes != 1 {
-		t.Fatalf("相同图片不应重复 OCR: %d", recognizes)
+		t.Fatalf("画面没变化不应重复 OCR: %d", recognizes)
 	}
-	if captures != 3 {
-		t.Fatalf("第二次检查应截图两次: %d", captures)
-	}
-	if len(sleeps) != 3 || sleeps[1] != 250*time.Millisecond || sleeps[2] != 300*time.Millisecond {
-		t.Fatalf("补偿等待不对: %v", sleeps)
+	if captures < 3 {
+		t.Fatalf("应在超时前持续截图轮询: %d", captures)
 	}
 }
 
-func TestOCRConditionCheckUnchangedRetryChanged(t *testing.T) {
+func TestOCRConditionCheckDelayedChange(t *testing.T) {
 	captures, recognizes := 0, 0
-	var sleeps []time.Duration
 	ck := newOCRConditionChecker(ocrTestCondition(ocrTestNoMatchRule()...), ocrTestRegion(),
 		func(x, y, w, h int32) (*image.Gray, error) {
 			captures++
 			v := 0
-			if captures == 3 {
+			if captures >= 4 {
 				v = 1
 			}
 			return ocrTestImage(int(w), int(h), v), nil
@@ -211,20 +200,20 @@ func TestOCRConditionCheckUnchangedRetryChanged(t *testing.T) {
 			recognizes++
 			return ocrTestFrameLine(), nil
 		})
-	ck.sleep = ocrTestSleepRecorder(&sleeps)
+	ocrTestUseFastTiming(ck)
 
 	if res := ck.Check(nil); res.Outcome != ocrCheckContinue {
 		t.Fatalf("首次应未满足: %+v", res)
 	}
 	res := ck.Check(nil)
 	if res.Outcome != ocrCheckContinue || res.CacheHit || !res.OCRUsed {
-		t.Fatalf("补拍变化后应真实 OCR: %+v", res)
+		t.Fatalf("延迟变化稳定后应真实 OCR: %+v", res)
 	}
 	if recognizes != 2 {
 		t.Fatalf("应识别两次: %d", recognizes)
 	}
-	if len(sleeps) != 3 || sleeps[2] != 300*time.Millisecond {
-		t.Fatalf("补拍前应等待补偿: %v", sleeps)
+	if captures < 5 {
+		t.Fatalf("应轮询到变化并确认稳定: %d", captures)
 	}
 }
 
@@ -341,25 +330,6 @@ func TestOCRConditionCheckCancelBeforeStart(t *testing.T) {
 	}
 }
 
-func TestOCRConditionCheckCancelDuringCaptureDelay(t *testing.T) {
-	captures := 0
-	ck := newOCRConditionChecker(ocrTestCondition(ocrTestMatchRule()...), ocrTestRegion(),
-		ocrTestCaptureVariant(0, &captures),
-		func(img image.Image) ([]OCRLine, error) { return ocrTestFrameLine(), nil })
-	stop := make(chan struct{})
-	ck.sleep = func(s <-chan struct{}, d time.Duration) bool {
-		close(stop)
-		return false
-	}
-
-	if res := ck.Check(stop); res.Outcome != ocrCheckCanceled {
-		t.Fatalf("等待期间停止应取消: %+v", res)
-	}
-	if captures != 0 || ck.last != nil {
-		t.Fatalf("取消后不应截图或更新基线")
-	}
-}
-
 func TestOCRConditionCheckCancelDuringOCR(t *testing.T) {
 	captures, recognizes := 0, 0
 	stop := make(chan struct{})
@@ -397,10 +367,11 @@ func TestOCRConditionCheckCancelDuringRetry(t *testing.T) {
 	ck := newOCRConditionChecker(ocrTestCondition(ocrTestNoMatchRule()...), ocrTestRegion(),
 		ocrTestCaptureVariant(0, &captures),
 		func(img image.Image) ([]OCRLine, error) { return ocrTestFrameLine(), nil })
-	retryReached := false
+	ocrTestUseFastTiming(ck)
+	waitReached := false
 	ck.sleep = func(s <-chan struct{}, d time.Duration) bool {
-		if d == 300*time.Millisecond {
-			retryReached = true
+		if d == ck.pollInterval {
+			waitReached = true
 			close(stop)
 			return false
 		}
@@ -411,16 +382,16 @@ func TestOCRConditionCheckCancelDuringRetry(t *testing.T) {
 		t.Fatalf("首次应未满足: %+v", res)
 	}
 	if res := ck.Check(stop); res.Outcome != ocrCheckCanceled {
-		t.Fatalf("补偿等待期间停止应取消: %+v", res)
+		t.Fatalf("等待画面变化期间停止应取消: %+v", res)
 	}
-	if !retryReached || captures != 2 {
-		t.Fatalf("应进入补偿等待且不再补拍: retry=%v captures=%d", retryReached, captures)
+	if !waitReached || captures != 2 {
+		t.Fatalf("应进入等待画面变化且不再补拍: wait=%v captures=%d", waitReached, captures)
 	}
 }
 
 // ---------- clicker 串行与状态 ----------
 
-func TestClickerOCRStrictSerial(t *testing.T) {
+func TestClickerOCRSkipsClickWhenAlreadyMatched(t *testing.T) {
 	var c clicker
 	c.init(1000)
 	c.armWait = time.Millisecond
@@ -429,10 +400,6 @@ func TestClickerOCRStrictSerial(t *testing.T) {
 		clicks.Add(1)
 		return true
 	}
-
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
 	cfg := ocrTestCondition(ocrTestMatchRule()...)
 	cfg.Enabled = true
 	req := &ocrConditionStart{
@@ -441,9 +408,50 @@ func TestClickerOCRStrictSerial(t *testing.T) {
 		capture: func(x, y, w, h int32) (*image.Gray, error) {
 			return ocrTestImage(int(w), int(h), 0), nil
 		},
+		recognize: func(img image.Image) ([]OCRLine, error) { return ocrTestFrameLine(), nil },
+		sleep:     func(stop <-chan struct{}, d time.Duration) bool { return true },
+	}
+	if !c.startWithOCR(req) {
+		t.Fatalf("startWithOCR 失败")
+	}
+	ocrCondWait(t, 3*time.Second, func() bool { return c.state() == stateStopped }, "启动前已满足应直接停止")
+	if got := clicks.Load(); got != 0 {
+		t.Fatalf("启动前已满足不应再点击: %d", got)
+	}
+	st := c.ocrConditionStatus()
+	if !st.Enabled || st.Running || st.StopKind != ocrCondStopMatched {
+		t.Fatalf("启动前命中的停止状态不对: %+v", st)
+	}
+}
+
+func TestClickerOCRStrictSerial(t *testing.T) {
+	var c clicker
+	c.init(1000)
+	c.armWait = time.Millisecond
+	var clicks atomic.Int32
+	c.clickFn = func(stop <-chan struct{}) bool {
+		n := clicks.Add(1)
+		return n <= 1
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	var ocrCalls atomic.Int32
+	cfg := ocrTestCondition(ocrTestNoMatchRule()...)
+	cfg.RetryDelayMs = ocrCondMinDelayMs // 稳定等待尽量短
+	cfg.Enabled = true
+	req := &ocrConditionStart{
+		cfg:    cfg,
+		region: ocrTestRegion(),
+		capture: func(x, y, w, h int32) (*image.Gray, error) {
+			return ocrTestImage(int(w), int(h), int(clicks.Load())), nil
+		},
 		recognize: func(img image.Image) ([]OCRLine, error) {
-			once.Do(func() { close(started) })
-			<-release
+			if ocrCalls.Add(1) == 2 {
+				once.Do(func() { close(started) })
+				<-release
+			}
 			return ocrTestFrameLine(), nil
 		},
 		sleep: func(stop <-chan struct{}, d time.Duration) bool { return true },
@@ -454,28 +462,46 @@ func TestClickerOCRStrictSerial(t *testing.T) {
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
-		t.Fatalf("OCR 检查未开始")
+		t.Fatalf("点击后的 OCR 检查未开始")
 	}
 	time.Sleep(120 * time.Millisecond)
 	if got := clicks.Load(); got != 1 {
 		t.Fatalf("严格串行被破坏：OCR 未结束就点击了 %d 次", got)
 	}
 	close(release)
-	ocrCondWait(t, 3*time.Second, func() bool { return c.state() == stateStopped }, "条件命中后停止")
-	if got := clicks.Load(); got != 1 {
-		t.Fatalf("条件命中后不应再点击: %d", got)
+	ocrCondWait(t, 3*time.Second, func() bool { return c.state() == stateStopped }, "第二次点击后停止")
+	if got := clicks.Load(); got != 2 {
+		t.Fatalf("OCR 结束后应只再点一次（第二次点击请求停止）: %d", got)
 	}
-	st := c.ocrConditionStatus()
-	if !st.Enabled || st.Running || st.StopKind != ocrCondStopMatched {
-		t.Fatalf("自然停止状态不对: %+v", st)
-	}
+}
 
-	// 自然结束后必须可以再次开始
-	c.clickFn = func(stop <-chan struct{}) bool { return false }
-	if !c.start() {
-		t.Fatalf("自然停止后再次 start 失败")
+// TestClickerOCRNoResponseKeepsRetrying 画面长时间无变化时不能自动停止，
+// 要按节奏持续重试点击，直到用户手动停止。
+func TestClickerOCRNoResponseKeepsRetrying(t *testing.T) {
+	var c clicker
+	c.init(1000)
+	c.armWait = time.Millisecond
+	var clicks atomic.Int32
+	c.clickFn = func(stop <-chan struct{}) bool {
+		clicks.Add(1)
+		return true
 	}
-	ocrCondWait(t, 2*time.Second, func() bool { return c.state() == stateStopped }, "无条件下正常停止")
+	captures := 0
+	ck := newOCRConditionChecker(ocrTestCondition(ocrTestNoMatchRule()...), ocrTestRegion(),
+		ocrTestCaptureVariant(0, &captures),
+		func(image.Image) ([]OCRLine, error) { return ocrTestFrameLine(), nil })
+	ocrTestUseFastTiming(ck)
+	c.condCheck = ck
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go c.loop(stop, done)
+	ocrCondWait(t, 3*time.Second, func() bool { return clicks.Load() >= 4 }, "无响应时应持续自动重试")
+	close(stop)
+	ocrCondWait(t, 2*time.Second, func() bool { return c.state() == stateStopped }, "手动停止后结束")
+	if got := clicks.Load(); got < 4 {
+		t.Fatalf("无响应不应自动停止: clicks=%d", got)
+	}
 }
 
 func TestClickerOCRDisabledBehavior(t *testing.T) {
@@ -550,7 +576,7 @@ func TestOCRConditionCheckerPhaseReporting(t *testing.T) {
 	ck.sleep = func(stop <-chan struct{}, d time.Duration) bool { return true }
 
 	ck.Check(nil)
-	want := []ocrConditionPhase{ocrCondPhaseWaitCapture, ocrCondPhaseCapture, ocrCondPhaseOCR}
+	want := []ocrConditionPhase{ocrCondPhaseCapture, ocrCondPhaseOCR}
 	if len(phases) != len(want) {
 		t.Fatalf("阶段上报不对: %v", phases)
 	}

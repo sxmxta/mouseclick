@@ -11,10 +11,11 @@ import (
 type ocrCheckOutcome int
 
 const (
-	ocrCheckContinue ocrCheckOutcome = iota // 未满足，继续点击
-	ocrCheckMatched                         // 全部规则满足，停止连点
-	ocrCheckFailed                          // 功能失败，停止连点并提示
-	ocrCheckCanceled                        // 等待/截图/OCR 期间收到停止请求
+	ocrCheckContinue   ocrCheckOutcome = iota // 未满足，继续点击
+	ocrCheckMatched                           // 全部规则满足，停止连点
+	ocrCheckFailed                            // 功能失败，停止连点并提示
+	ocrCheckNoResponse                        // 点击后超时画面仍无变化（由连点循环决定重试/停止）
+	ocrCheckCanceled                          // 等待/截图/OCR 期间收到停止请求
 )
 
 type ocrCaptureFunc func(x, y, w, h int32) (*image.Gray, error)
@@ -27,20 +28,20 @@ type ocrConditionPhase int
 
 const (
 	ocrCondPhaseIdle ocrConditionPhase = iota
-	ocrCondPhaseWaitCapture
 	ocrCondPhaseCapture
+	ocrCondPhaseWaitChange
 	ocrCondPhaseWaitRetry
 	ocrCondPhaseOCR
 )
 
 func ocrConditionPhaseLabel(p ocrConditionPhase) string {
 	switch p {
-	case ocrCondPhaseWaitCapture:
-		return "等待截图"
 	case ocrCondPhaseCapture:
 		return "截图中"
+	case ocrCondPhaseWaitChange:
+		return "等待画面变化"
 	case ocrCondPhaseWaitRetry:
-		return "补偿等待"
+		return "等待稳定"
 	case ocrCondPhaseOCR:
 		return "识别中"
 	default:
@@ -72,6 +73,11 @@ type ocrConditionChecker struct {
 
 	last    *verifyShot // 上一张用于变化比较的图，只保留一张
 	lastKey string
+
+	// 以下时序只使用内置默认值（测试可缩短）；如需调整行为直接改常量即可。
+	responseTimeout time.Duration // 点击后等待画面变化的上限
+	pollInterval    time.Duration // 等待画面变化/稳定的轮询间隔
+	stableMax       time.Duration // 画面一直抖动时最多等多久再做 OCR
 }
 
 func newOCRConditionChecker(cfg ocrConditionConfig, region ocrRegion, capture ocrCaptureFunc, recognize ocrRecognizeFunc) *ocrConditionChecker {
@@ -102,6 +108,15 @@ func (ck *ocrConditionChecker) ensureDefaults() {
 	}
 	if ck.region.ID == "" {
 		ck.region.ID = "region"
+	}
+	if ck.responseTimeout <= 0 {
+		ck.responseTimeout = 5 * time.Second
+	}
+	if ck.pollInterval <= 0 {
+		ck.pollInterval = 50 * time.Millisecond
+	}
+	if ck.stableMax <= 0 {
+		ck.stableMax = 1500 * time.Millisecond
 	}
 }
 
@@ -325,8 +340,8 @@ func (ck *ocrConditionChecker) recognizeAndEvaluate(stop <-chan struct{}, frame 
 }
 
 // Check 执行一次严格串行的条件检查：
-// 等待点击后截图延迟 → 截图 → 与上一张比较 → 未变化则补偿等待再补拍 →
-// 指纹缓存 / OCR → 规则评估。
+// 点击完成后立即截图 → 等待画面变化（默认最多 5 秒）→
+// 等待画面稳定（连续 RetryDelayMs 无变化）→ 指纹缓存 / OCR → 规则评估。
 func (ck *ocrConditionChecker) Check(stop <-chan struct{}) ocrCheckResult {
 	if ck == nil {
 		return ocrCheckResult{Outcome: ocrCheckFailed, Reason: "OCR 条件检查器未初始化"}
@@ -336,40 +351,77 @@ func (ck *ocrConditionChecker) Check(stop <-chan struct{}) ocrCheckResult {
 		return ocrCheckCanceledResult()
 	}
 
-	// 1. 点击后截图延迟（可被 stop 打断）
-	ck.reportPhase(ocrCondPhaseWaitCapture)
-	if !ck.sleep(stop, time.Duration(ck.cfg.CaptureDelayMs)*time.Millisecond) || ocrCheckStopped(stop) {
-		return ocrCheckCanceledResult()
-	}
-
-	// 2. 截取当前区域（失败重试一次）
+	// 1. 点击完成后立即截取当前区域（失败重试一次）
 	ck.reportPhase(ocrCondPhaseCapture)
 	frame, failRes := ck.captureWithRetry(stop)
 	if failRes != nil {
 		return *failRes
 	}
 
-	// 3. 首次检查直接识别作为基线
+	// 2. 首次检查直接识别作为基线
 	if ck.last == nil {
 		return ck.recognizeAndEvaluate(stop, frame)
 	}
 
-	// 4/5. 与上一张检查图比较；有变化立即识别，不做稳定等待
-	if verifyShotChanged(ck.last, frame.shot) {
-		return ck.recognizeAndEvaluate(stop, frame)
+	// 3. 与上一张检查图比较；没变化就等服务器/客户端更新，最多 responseTimeout。
+	//    等待期间只截图并比较指纹，不跑 OCR，也不允许连点循环发下一次点击。
+	baselineKey := ck.lastKey
+	if frame.key == baselineKey {
+		ck.reportPhase(ocrCondPhaseWaitChange)
+		deadline := time.Now().Add(ck.responseTimeout)
+		for {
+			if !ck.sleep(stop, ck.pollInterval) || ocrCheckStopped(stop) {
+				return ocrCheckCanceledResult()
+			}
+			next, failRes := ck.captureWithRetry(stop)
+			if failRes != nil {
+				return *failRes
+			}
+			if next.key != baselineKey {
+				frame = next
+				break
+			}
+			if !time.Now().Before(deadline) {
+				return ocrCheckResult{
+					Outcome: ocrCheckNoResponse,
+					Key:     frame.key,
+					Reason:  fmt.Sprintf("点击后 %.1f 秒画面仍无变化：服务器可能卡顿或点击未生效", ck.responseTimeout.Seconds()),
+				}
+			}
+		}
 	}
 
-	// 6. 没变化：等待补偿延迟后补拍一次（可被 stop 打断）
+	// 4. 画面变化后等稳定：连续 RetryDelayMs 指纹不变再 OCR；一直抖动则 stableMax 后兜底识别。
+	return ck.waitStableAndRecognize(stop, frame)
+}
+
+func (ck *ocrConditionChecker) waitStableAndRecognize(stop <-chan struct{}, frame *ocrConditionFrame) ocrCheckResult {
 	ck.reportPhase(ocrCondPhaseWaitRetry)
-	if !ck.sleep(stop, time.Duration(ck.cfg.RetryDelayMs)*time.Millisecond) || ocrCheckStopped(stop) {
-		return ocrCheckCanceledResult()
+	quiet := time.Duration(ck.cfg.RetryDelayMs) * time.Millisecond
+	if quiet < ck.pollInterval*2 {
+		quiet = ck.pollInterval * 2
 	}
-
-	// 7/8. 补拍；与 current 指纹相同会命中缓存，不再重复 OCR
-	ck.reportPhase(ocrCondPhaseCapture)
-	frame2, failRes := ck.captureWithRetry(stop)
-	if failRes != nil {
-		return *failRes
+	start := time.Now()
+	stableSince := start
+	lastKey := frame.key
+	for {
+		if !ck.sleep(stop, ck.pollInterval) || ocrCheckStopped(stop) {
+			return ocrCheckCanceledResult()
+		}
+		next, failRes := ck.captureWithRetry(stop)
+		if failRes != nil {
+			return *failRes
+		}
+		now := time.Now()
+		if next.key != lastKey {
+			lastKey = next.key
+			frame = next
+			stableSince = now
+		} else if now.Sub(stableSince) >= quiet {
+			return ck.recognizeAndEvaluate(stop, frame)
+		}
+		if now.Sub(start) >= ck.stableMax {
+			return ck.recognizeAndEvaluate(stop, frame)
+		}
 	}
-	return ck.recognizeAndEvaluate(stop, frame2)
 }

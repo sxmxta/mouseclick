@@ -96,6 +96,7 @@ type clicker struct {
 	condCheck  *ocrConditionChecker // 仅在单点模式启用条件时非空
 	statusMu   sync.Mutex
 	condStatus ocrConditionRunStatus
+	condNotify func() // 状态变化通知（由界面注册，异步回到 UI 线程刷新）
 
 	// 测试钩子：生产路径保持零值
 	clickFn func(stop <-chan struct{}) bool
@@ -256,6 +257,48 @@ func (c *clicker) loop(stop, done chan struct{}) {
 	next := time.Now()
 	cond := c.condCheck
 	lastCondLog := ""
+	noResponseStreak := 0
+
+	// 启动前先判一次当前画面：
+	//   - 已满足就直接停止，不再点击（也避免把点击前的旧画面当成点击结果）；
+	//   - 未满足才进入点击循环；点击后以这张启动前画面为基线等待变化，保证第一次
+	//     判定的是点击后的状态。
+	if cond != nil {
+		res := cond.Check(stop)
+		c.setCondPhase(ocrCondPhaseIdle)
+		if res.Outcome == ocrCheckCanceled || ocrCheckStopped(stop) {
+			cond.reset()
+			c.markCondManualStop()
+			c.stateVal.Store(int32(stateStopped))
+			return
+		}
+		switch res.Outcome {
+		case ocrCheckMatched:
+			c.applyCondResult(res)
+			details := strings.Join(res.Eval.Matches, "；")
+			if details == "" {
+				details = "全部规则满足"
+			}
+			slogf("OCR 条件已满足，停止连点（启动前已满足，未点击）：%s", details)
+			cond.reset()
+			c.finishNatural(done)
+			return
+		case ocrCheckFailed:
+			c.applyCondResult(res)
+			slogf("OCR 条件功能失败，停止连点：%s（启动前检查）", res.Reason)
+			cond.reset()
+			c.finishNatural(done)
+			return
+		default:
+			c.applyCondResult(res)
+			lastCondLog = fmt.Sprintf("%d/%d|%t|%s", res.Eval.Passed, res.Eval.Total, res.EmptyOCR, res.Eval.firstFailure())
+			if res.EmptyOCR {
+				slogf("OCR 条件未满足：OCR 未识别到文字（命中 %d/%d，启动前检查）", res.Eval.Passed, res.Eval.Total)
+			} else {
+				slogf("OCR 条件未满足：命中 %d/%d，%s（启动前检查）", res.Eval.Passed, res.Eval.Total, res.Eval.firstFailure())
+			}
+		}
+	}
 
 	for {
 		select {
@@ -332,7 +375,13 @@ func (c *clicker) loop(stop, done chan struct{}) {
 				cond.reset()
 				c.finishNatural(done)
 				return
+			case ocrCheckNoResponse:
+				// 点击后画面长时间没变化：可能服务器卡顿/点击没生效。
+				// 不自动停止，按原节奏继续重试点击；按 F8/Esc 可随时停止。
+				noResponseStreak++
+				slogf("OCR 条件：%s；自动重试点击（第 %d 次，已点击 %d 次）", res.Reason, noResponseStreak, c.clicks())
 			default:
+				noResponseStreak = 0
 				c.applyCondResult(res)
 				key := fmt.Sprintf("%d/%d|%t|%s", res.Eval.Passed, res.Eval.Total, res.EmptyOCR, res.Eval.firstFailure())
 				if key != lastCondLog {
@@ -431,23 +480,44 @@ func cloneStringSlice(in []string) []string {
 	return out
 }
 
+// setCondStatusListener 注册 OCR 状态变化通知；回调只做“排队刷新 UI”，不能碰控件。
+func (c *clicker) setCondStatusListener(fn func()) {
+	c.statusMu.Lock()
+	c.condNotify = fn
+	c.statusMu.Unlock()
+}
+
+func (c *clicker) notifyCondStatus() {
+	c.statusMu.Lock()
+	fn := c.condNotify
+	c.statusMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 func (c *clicker) resetCondStatus(enabled bool) {
 	c.statusMu.Lock()
 	c.condStatus = ocrConditionRunStatus{Enabled: enabled, Running: enabled}
 	c.statusMu.Unlock()
+	c.notifyCondStatus()
 }
 
 func (c *clicker) setCondPhase(p ocrConditionPhase) {
 	c.statusMu.Lock()
-	if c.condStatus.Enabled && c.condStatus.Running {
+	changed := false
+	if c.condStatus.Enabled && c.condStatus.Running && c.condStatus.Phase != p {
 		c.condStatus.Phase = p
+		changed = true
 	}
 	c.statusMu.Unlock()
+	if changed {
+		c.notifyCondStatus()
+	}
 }
 
 func (c *clicker) applyCondResult(res ocrCheckResult) {
 	c.statusMu.Lock()
-	defer c.statusMu.Unlock()
 	st := &c.condStatus
 	st.Phase = ocrCondPhaseIdle
 	switch res.Outcome {
@@ -479,6 +549,8 @@ func (c *clicker) applyCondResult(res ocrCheckResult) {
 		st.StopKind = ocrCondStopNone
 		st.FailureReason = ""
 	}
+	c.statusMu.Unlock()
+	c.notifyCondStatus()
 }
 
 func (c *clicker) markCondRunStopped() {
@@ -486,6 +558,7 @@ func (c *clicker) markCondRunStopped() {
 	c.condStatus.Running = false
 	c.condStatus.Phase = ocrCondPhaseIdle
 	c.statusMu.Unlock()
+	c.notifyCondStatus()
 }
 
 // markCondManualStop 手动停止：保留条件命中/失败结果；没有自然停止结果时清掉上次未满足详情。
@@ -504,6 +577,7 @@ func (c *clicker) markCondManualStop() {
 		st.FailureReason = ""
 	}
 	c.statusMu.Unlock()
+	c.notifyCondStatus()
 }
 
 // ocrConditionStatus 返回当前运行状态副本（切片已复制）。
@@ -519,10 +593,15 @@ func (c *clicker) ocrConditionStatus() ocrConditionRunStatus {
 // clearOCRConditionStatus 在用户进行下一次操作时清掉残留的命中/失败提示；运行中不清理。
 func (c *clicker) clearOCRConditionStatus() {
 	c.statusMu.Lock()
+	changed := false
 	if !c.condStatus.Running {
 		c.condStatus = ocrConditionRunStatus{}
+		changed = true
 	}
 	c.statusMu.Unlock()
+	if changed {
+		c.notifyCondStatus()
+	}
 }
 
 func sleepFor(stop <-chan struct{}, d time.Duration) bool {

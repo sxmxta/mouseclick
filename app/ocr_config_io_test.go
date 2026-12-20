@@ -20,10 +20,9 @@ func ocrTestConfigFile() ocrConfigFile {
 			{ID: "r1", Name: "属性面板", X: 100, Y: 100, W: 200, H: 100},
 		},
 		Condition: ocrConditionConfig{
-			Enabled:        true,
-			RegionID:       "r1",
-			CaptureDelayMs: 250,
-			RetryDelayMs:   300,
+			Enabled:      true,
+			RegionID:     "r1",
+			RetryDelayMs: 300,
 			Rules: []ocrConditionRule{
 				{Attribute: "生命值", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "60%"},
 			},

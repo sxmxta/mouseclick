@@ -9,13 +9,12 @@ import (
 // OCR 停止条件（连点模式）：在现有本地 OCR 的 []OCRLine 结果上做规则解析与匹配，
 // 不改动 OCR 检测 / 识别 / 预处理 / 解码 / 字典实现。
 const (
-	ocrCondDefaultCaptureDelayMs = 250
-	ocrCondDefaultRetryDelayMs   = 300
-	ocrCondMinDelayMs            = 50
-	ocrCondMaxDelayMs            = 5000
-	ocrCondMaxRegions            = 32
-	ocrCondMaxRules              = 64
-	ocrCondMaxAttributeRunes     = 64
+	ocrCondDefaultRetryDelayMs = 300
+	ocrCondMinDelayMs          = 50
+	ocrCondMaxDelayMs          = 5000
+	ocrCondMaxRegions          = 32
+	ocrCondMaxRules            = 64
+	ocrCondMaxAttributeRunes   = 64
 
 	ocrCondMatchExact    = "exact"
 	ocrCondMatchContains = "contains"
@@ -55,11 +54,10 @@ type ocrConditionRule struct {
 
 // ocrConditionConfig 是连点模式的 OCR 停止条件配置。
 type ocrConditionConfig struct {
-	Enabled        bool               `json:"enabled"`
-	RegionID       string             `json:"regionId"`
-	CaptureDelayMs int                `json:"captureDelayMs"` // 点击完成后等待多少毫秒再截图
-	RetryDelayMs   int                `json:"retryDelayMs"`   // 画面未变化时等待多少毫秒补拍
-	Rules          []ocrConditionRule `json:"rules"`
+	Enabled      bool               `json:"enabled"`
+	RegionID     string             `json:"regionId"`
+	RetryDelayMs int                `json:"retryDelayMs"` // 画面变化后连续多久无变化才认为稳定并识别
+	Rules        []ocrConditionRule `json:"rules"`
 }
 
 // ocrScreenBounds 是虚拟桌面（所有显示器）的物理像素范围。
@@ -86,8 +84,7 @@ func (b ocrScreenBounds) containsRegion(r ocrRegion) bool {
 
 func defaultOCRConditionConfig() ocrConditionConfig {
 	return ocrConditionConfig{
-		CaptureDelayMs: ocrCondDefaultCaptureDelayMs,
-		RetryDelayMs:   ocrCondDefaultRetryDelayMs,
+		RetryDelayMs: ocrCondDefaultRetryDelayMs,
 	}
 }
 
@@ -192,7 +189,6 @@ func (r ocrConditionRule) normalized() ocrConditionRule {
 
 func (c ocrConditionConfig) normalized() ocrConditionConfig {
 	c.RegionID = strings.TrimSpace(c.RegionID)
-	c.CaptureDelayMs = normalizeOCRDelay(c.CaptureDelayMs, ocrCondDefaultCaptureDelayMs)
 	c.RetryDelayMs = normalizeOCRDelay(c.RetryDelayMs, ocrCondDefaultRetryDelayMs)
 	if len(c.Rules) > ocrCondMaxRules {
 		c.Rules = c.Rules[:ocrCondMaxRules]
