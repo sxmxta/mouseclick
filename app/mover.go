@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"math"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -139,6 +140,10 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 	var got [4][2]float64
 	prevX, prevY := x0, y0
 	walkBtn := v.moveButton()
+	probeWaitMs := calibProbeWaitMs
+	if v.useOCR() {
+		probeWaitMs = 5500 // OCR 单次识别较慢，给点击寻路留足移动+稳定时间
+	}
 	for i, p := range probes {
 		j.setStatus(fmt.Sprintf("校准 %d/4：点击角色%s侧探针…", i+1, dirNames[i]))
 		if !messageModeCanRun() && !foregroundIsWindow(hwnd) {
@@ -147,7 +152,7 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 		if ok, reason := clickClientPoint(j, hwnd, gx+p[0], gy+p[1], walkBtn); !ok {
 			return fail(reason)
 		}
-		nx, ny, changed, ok := waitCoordsChange(j, v, prevX, prevY, calibProbeWaitMs)
+		nx, ny, changed, ok := waitCoordsChange(j, v, prevX, prevY, probeWaitMs)
 		if !ok {
 			return fail("探针后读不到坐标，检查游戏是否切走/被遮挡")
 		}
@@ -164,7 +169,7 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 			if ok, reason := clickClientPoint(j, hwnd, gx+p[0], gy+p[1], other); !ok {
 				return fail(reason)
 			}
-			nx, ny, changed, ok = waitCoordsChange(j, v, prevX, prevY, calibProbeWaitMs)
+			nx, ny, changed, ok = waitCoordsChange(j, v, prevX, prevY, probeWaitMs)
 			if !ok {
 				return fail("探针后读不到坐标，检查游戏是否切走/被遮挡")
 			}
@@ -176,6 +181,24 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 		}
 		got[i] = [2]float64{float64(nx - x0), float64(ny - y0)}
 		prevX, prevY = nx, ny
+	}
+
+	// 探针一致性：四个方向的位移应相近；某个方向明显偏小/偏大通常是被墙、
+	// NPC 或水面挡住，或者点击后走了弯路。坏数据直接拒绝，别硬解矩阵。
+	mags := make([]float64, len(got))
+	for k := range got {
+		mags[k] = math.Hypot(got[k][0], got[k][1])
+	}
+	sorted := append([]float64(nil), mags...)
+	sort.Float64s(sorted)
+	median := sorted[len(sorted)/2]
+	if median < 0.5 {
+		return fail("校准探针几乎没有移动：把角色移到开阔地面，远离墙/NPC/水面再校准")
+	}
+	for k, m := range mags {
+		if m < median*0.35 || m > median*2.2 {
+			return fail(fmt.Sprintf("校准探针「%s」方向位移异常（%.1f 格，其它方向约 %.1f 格）：角色可能被挡住或走了弯路，换开阔地重试", dirNames[k], m, median))
+		}
 	}
 
 	// 最小二乘拟合 T：每针 d_i = T*(P_i - q)，用与第一针的差消掉 q：
@@ -333,8 +356,8 @@ func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
 		r.moveFail("还没绑定游戏窗口（先在「输入方式」行点『绑定窗口』）")
 		return false
 	}
-	if !v.regionReady() || len(v.Glyphs) == 0 {
-		r.moveFail("坐标区或字形还没准备好（先『框选坐标位置』）")
+	if !v.coordsReady() {
+		r.moveFail("坐标区还没准备好（先『框选坐标位置』）")
 		return false
 	}
 	if !v.Calibrated {
@@ -344,6 +367,9 @@ func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
 	if !st.hasPos() {
 		r.moveFail("目标坐标无效（X/Y 未设置），先编辑这一步再运行")
 		return false
+	}
+	if v.useOCR() {
+		return r.execMoveOCR(stop, st, v)
 	}
 	if inputRouteCurrent() == routeReal {
 		return r.execMoveHold(stop, st, v)

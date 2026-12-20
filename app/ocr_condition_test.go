@@ -595,6 +595,139 @@ func TestOCRParseSignSeparatedByPunctuation(t *testing.T) {
 	}
 }
 
+func TestOCRParseNoiseAndConfusions(t *testing.T) {
+	// OCR 把正号识别成 d+ / 十、把数字识别成 l22 等噪声：
+	// 一两个孤立字母允许作为属性与数值之间的噪声，混淆字母在数值 token 内修复。
+	cases := []struct {
+		line string
+		attr string
+		want string
+	}{
+		{"魔法值：d+9%", "魔法值", "9%"},
+		{"物防：l22%", "物防", "122%"},
+		{"魔法：131%", "魔法", "131%"},
+		{"生命值：十87%", "生命值", "87%"},
+	}
+	for _, c := range cases {
+		eval := ocrEvaluateCondition([]OCRLine{ocrTestLine(c.line, 1, 2, 200, 20)}, ocrTestRules(
+			ocrConditionRule{Attribute: c.attr, Match: ocrCondMatchExact, Op: ocrCondOpEq, Value: c.want},
+		))
+		if !eval.Matched {
+			t.Fatalf("%q 应识别并命中 %s=%s: %v", c.line, c.attr, c.want, eval.Failures)
+		}
+	}
+
+	// 三个连续字母不是“孤立噪音”，exact 仍应拒绝。
+	eval := ocrEvaluateCondition([]OCRLine{ocrTestLine("攻击 abc 35", 1, 2, 160, 20)}, ocrTestRules(
+		ocrConditionRule{Attribute: "攻击", Match: ocrCondMatchExact, Op: ocrCondOpEq, Value: "35"},
+	))
+	if eval.Matched {
+		t.Fatalf("连续三个字母不应被当成属性与数值之间的噪声")
+	}
+
+	// 汉字夹在属性与数值之间仍必须拒绝，避免「攻击」匹配「攻击速度」。
+	eval = ocrEvaluateCondition([]OCRLine{ocrTestLine("攻击速度 35", 1, 2, 160, 20)}, ocrTestRules(
+		ocrConditionRule{Attribute: "攻击", Match: ocrCondMatchExact, Op: ocrCondOpEq, Value: "35"},
+	))
+	if eval.Matched {
+		t.Fatalf("exact 不应越过汉字匹配")
+	}
+}
+
+func TestOCRParseLoneTenDoesNotBreakAttribute(t *testing.T) {
+	// “十”作为属性名的一部分不能被当成正号。
+	eval := ocrEvaluateCondition([]OCRLine{ocrTestLine("十步一杀 5", 1, 2, 160, 20)}, ocrTestRules(
+		ocrConditionRule{Attribute: "十步一杀", Match: ocrCondMatchExact, Op: ocrCondOpEq, Value: "5"},
+	))
+	if !eval.Matched {
+		t.Fatalf("属性名里的十不应被替换: %v", eval.Failures)
+	}
+}
+
+func TestOCRParsePercentDecimalNoise(t *testing.T) {
+	// 游戏属性数值不会出现小数点：OCR 插入的小数点直接忽略，数字拼接。
+	eval := ocrEvaluateCondition([]OCRLine{ocrTestLine("魔法恢复：18.7%", 1, 2, 160, 20)}, ocrTestRules(
+		ocrConditionRule{Attribute: "魔法恢复", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "187%"},
+	))
+	if !eval.Matched {
+		t.Fatalf("18.7%% 应按 187%% 命中: %v", eval.Failures)
+	}
+	if len(eval.Matches) == 0 || !strings.Contains(eval.Matches[0], "187%") {
+		t.Fatalf("命中详情应显示拼接后的 187%%: %v", eval.Matches)
+	}
+
+	eval = ocrEvaluateCondition([]OCRLine{ocrTestLine("生命值：1.9%", 1, 2, 160, 20)}, ocrTestRules(
+		ocrConditionRule{Attribute: "生命值", Match: ocrCondMatchExact, Op: ocrCondOpEq, Value: "19%"},
+	))
+	if !eval.Matched {
+		t.Fatalf("1.9%% 应按 19%% 命中: %v", eval.Failures)
+	}
+
+	// 实拍案例：生命值 1.48% 实际是 148%。
+	eval = ocrEvaluateCondition([]OCRLine{ocrTestLine("生命值:+ 1.48%", 1, 2, 160, 20)}, ocrTestRules(
+		ocrConditionRule{Attribute: "生命值", Match: ocrCondMatchExact, Op: ocrCondOpEq, Value: "148%"},
+	))
+	if !eval.Matched {
+		t.Fatalf("1.48%% 应按 148%% 命中: %v", eval.Failures)
+	}
+	pairs := ocrGenericPairs(ocrBuildVisualLines([]OCRLine{ocrTestLine("生命值:+ 1.48%", 1, 2, 160, 20)}))
+	if len(pairs) != 1 || !strings.Contains(pairs[0], "148%") {
+		t.Fatalf("画面属性/数值应显示 148%%: %v", pairs)
+	}
+
+	// 19.0% 按 190% 处理，与 19% 不等。
+	eval = ocrEvaluateCondition([]OCRLine{ocrTestLine("魔防：19.0%", 1, 2, 160, 20)}, ocrTestRules(
+		ocrConditionRule{Attribute: "魔防", Match: ocrCondMatchExact, Op: ocrCondOpNe, Value: "19%"},
+	))
+	if !eval.Matched {
+		t.Fatalf("19.0%% 应按 190%% 处理（与 19%% 不等）")
+	}
+
+	// 拼接后仍不满足就不能命中。
+	eval = ocrEvaluateCondition([]OCRLine{ocrTestLine("攻击：18.7%", 1, 2, 160, 20)}, ocrTestRules(
+		ocrConditionRule{Attribute: "攻击", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "200%"},
+	))
+	if eval.Matched {
+		t.Fatalf("18.7%% 拼接为 187%% 后仍不满足 200%%")
+	}
+
+	// 非百分比的数字也有类似插点问题。
+	eval = ocrEvaluateCondition([]OCRLine{ocrTestLine("裂神符等级：3.8", 1, 2, 160, 20)}, ocrTestRules(
+		ocrConditionRule{Attribute: "裂神符等级", Match: ocrCondMatchExact, Op: ocrCondOpEq, Value: "38"},
+	))
+	if !eval.Matched {
+		t.Fatalf("3.8 应按 38 命中: %v", eval.Failures)
+	}
+}
+
+func TestOCRParseUserLianhuaImage(t *testing.T) {
+	// 用户实测截图：魔法值行有 d+ 噪声，其它行是正常属性/数值。
+	raw := []OCRLine{
+		{Text: "魔法值：", Score: 0.9, Box: image.Rect(1, 1, 53, 21)},
+		{Text: "d+", Score: 0.9, Box: image.Rect(51, 3, 78, 17)},
+		{Text: "9%", Score: 0.9, Box: image.Rect(78, 4, 98, 19)},
+		{Text: "裂神符等级：", Score: 0.9, Box: image.Rect(0, 21, 76, 40)},
+		{Text: "+ 38", Score: 0.9, Box: image.Rect(75, 22, 121, 39)},
+		{Text: "鞭尸几率：", Score: 0.9, Box: image.Rect(0, 40, 64, 61)},
+		{Text: "2%", Score: 0.9, Box: image.Rect(89, 43, 109, 59)},
+		{Text: "物防：", Score: 0.9, Box: image.Rect(1, 62, 37, 80)},
+		{Text: "122%", Score: 0.9, Box: image.Rect(66, 62, 98, 80)},
+		{Text: "魔法：", Score: 0.9, Box: image.Rect(0, 81, 38, 102)},
+		{Text: "131%", Score: 0.9, Box: image.Rect(66, 83, 99, 100)},
+	}
+	rules := ocrTestRules(
+		ocrConditionRule{Attribute: "魔法值", Match: ocrCondMatchExact, Op: ocrCondOpEq, Value: "9%"},
+		ocrConditionRule{Attribute: "裂神符等级", Match: ocrCondMatchExact, Op: ocrCondOpEq, Value: "38"},
+		ocrConditionRule{Attribute: "鞭尸几率", Match: ocrCondMatchExact, Op: ocrCondOpEq, Value: "2%"},
+		ocrConditionRule{Attribute: "物防", Match: ocrCondMatchExact, Op: ocrCondOpEq, Value: "122%"},
+		ocrConditionRule{Attribute: "魔法", Match: ocrCondMatchExact, Op: ocrCondOpGe, Value: "131%"},
+	)
+	eval := ocrEvaluateCondition(raw, rules)
+	if !eval.Matched || eval.Passed != len(rules) {
+		t.Fatalf("用户截图应 5/5 命中: passed=%d failures=%v matches=%v", eval.Passed, eval.Failures, eval.Matches)
+	}
+}
+
 func TestOCRParseSymbolNoiseTolerance(t *testing.T) {
 	// OCR 常在属性名与数值之间混入图标/随机符号；精确匹配允许这类非文字、非数字干扰，
 	// 但仍不允许夹带其它文字或数字（见 TestOCRParseExactVsContains）。

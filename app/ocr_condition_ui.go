@@ -2,8 +2,13 @@ package app
 
 import (
 	"fmt"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/energye/lcl/lcl"
 	"github.com/energye/lcl/types"
@@ -222,9 +227,10 @@ func (m *TForm1) prepareOCRStart() (*ocrConditionStart, string) {
 		region.Name, region.X, region.Y, region.W, region.H,
 		m.ocrCond.CaptureDelayMs, m.ocrCond.RetryDelayMs, len(m.ocrCond.Rules))
 	return &ocrConditionStart{
-		cfg:       m.ocrCond.clone(),
-		region:    region,
-		recognize: eng.Recognize,
+		cfg:           m.ocrCond.clone(),
+		region:        region,
+		recognize:     eng.Recognize,
+		recognizeLine: eng.RecognizeLine,
 	}, ""
 }
 
@@ -334,6 +340,27 @@ func (m *TForm1) refreshOCRHint(state runState, clicked int64) {
 			m.showHint("连点：在鼠标位置持续点击 · "+m.hotkeyName+" 开始 / 再按暂停", false)
 		}
 	}
+}
+
+// saveOCRTestImage 保存最近一次“测试识别”的截图，便于对比 OCR 档位/复现问题。
+func saveOCRTestImage(img *image.Gray) string {
+	if img == nil {
+		return ""
+	}
+	dir := filepath.Join(appDataDir(), "logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return ""
+	}
+	path := filepath.Join(dir, "ocr_test_last.png")
+	f, err := os.Create(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		return ""
+	}
+	return path
 }
 
 // ---------- 设置窗口 ----------
@@ -931,11 +958,14 @@ func (m *TForm1) runOCRTest() {
 		m.setOCRDraftError(err.Error(), true)
 		return
 	}
-	if _, err := DefaultOCREngine(); err != nil {
+	eng, err := DefaultOCREngine()
+	if err != nil {
 		m.setOCRDraftError("OCR 初始化失败："+err.Error(), true)
 		return
 	}
+	capStart := time.Now()
 	img, err := captureScreenRect(region.X, region.Y, region.W, region.H)
+	capMs := time.Since(capStart).Milliseconds()
 	if err != nil {
 		m.setOCRDraftError("截图失败："+err.Error(), true)
 		return
@@ -944,15 +974,23 @@ func (m *TForm1) runOCRTest() {
 		m.setOCRDraftError("截图是纯色帧（区域可能被遮挡或超出屏幕），请重新框选", true)
 		return
 	}
+	savedShot := saveOCRTestImage(img)
+	ocrStart := time.Now()
 	lines, err := OCRRecognizeImage(img)
+	ocrMs := time.Since(ocrStart).Milliseconds()
 	if err != nil {
 		m.setOCRDraftError("OCR 识别失败："+err.Error(), true)
 		return
 	}
 	visual := ocrBuildVisualLines(lines)
+	visual = ocrSupplementVisualLines(img, visual, m.ocrDraftCond.Rules, eng.RecognizeLine)
 
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("区域：%s (%d,%d %d×%d)\n", region.Name, region.X, region.Y, region.W, region.H))
+	b.WriteString(fmt.Sprintf("耗时：截图 %d ms，OCR %d ms\n", capMs, ocrMs))
+	if savedShot != "" {
+		b.WriteString("测试截图：" + savedShot + "\n")
+	}
 	b.WriteString(fmt.Sprintf("\n原始 OCR 行（%d）：\n", len(lines)))
 	if len(lines) == 0 {
 		b.WriteString("  （没有识别到文字）\n")
@@ -970,8 +1008,17 @@ func (m *TForm1) runOCRTest() {
 		b.WriteString(fmt.Sprintf("  %d. %s\n", i+1, ln.Text))
 	}
 
+	pairs := ocrGenericPairs(visual)
+	b.WriteString(fmt.Sprintf("\n画面属性/数值（%d，供核对，不参与规则）：\n", len(pairs)))
+	if len(pairs) == 0 {
+		b.WriteString("  （无）\n")
+	}
+	for _, p := range pairs {
+		b.WriteString("  · " + p + "\n")
+	}
+
 	eval := ocrEvaluateVisualLines(visual, m.ocrDraftCond.Rules)
-	b.WriteString(fmt.Sprintf("\n候选属性/数值（%d）：\n", len(eval.Candidates)))
+	b.WriteString(fmt.Sprintf("\n规则候选（只提取规则里写的属性，%d）：\n", len(eval.Candidates)))
 	if len(eval.Candidates) == 0 {
 		b.WriteString("  （无）\n")
 	}

@@ -21,7 +21,7 @@ func (m *TForm1) initVisionUI(parent lcl.IWinControl) {
 	m.BtnMoveCalib.SetShowHint(true)
 	m.LabelVisionState = m.seqLabel(parent, "", 260, 253, 124)
 	m.LabelVisionState.Font().SetColor(colors.RGBToColor(110, 110, 110))
-	m.LabelVisionState.SetHint("实时识别到的当前坐标（每 0.5 秒刷新）")
+	m.LabelVisionState.SetHint("OCR 实时坐标（约 1.5 秒刷新；模板模式 0.5 秒）")
 	m.LabelVisionState.SetShowHint(true)
 	for _, c := range []lcl.IWinControl{m.BtnVisionPick, m.BtnMoveCalib} {
 		c.SetVisible(false)
@@ -57,6 +57,13 @@ func (m *TForm1) initVisionUI(parent lcl.IWinControl) {
 func (m *TForm1) applyVisionConfig(v visionConfig) {
 	m.vision = v.normalized()
 	m.glyphPending = nil
+	if m.visionStateTimer != nil {
+		if m.vision.useOCR() {
+			m.visionStateTimer.SetInterval(1500) // OCR 比模板慢，空闲时降低刷新频率
+		} else {
+			m.visionStateTimer.SetInterval(500)
+		}
+	}
 	setMessageTarget(m.vision.Process, m.vision.Pid)
 	m.updateRouteTargetUI()
 }
@@ -76,7 +83,9 @@ func (m *TForm1) updateVisionUI(isMove bool) {
 	}
 	m.BtnVisionPick.SetVisible(isMove)
 	m.BtnMoveCalib.SetVisible(isMove)
-	m.BtnGlyphImport.SetVisible(isMove)
+	if m.BtnGlyphImport != nil {
+		m.BtnGlyphImport.SetVisible(isMove && !m.vision.useOCR())
+	}
 	m.LabelVisionState.SetVisible(isMove)
 	if m.visionStateTimer != nil {
 		if isMove {
@@ -299,6 +308,11 @@ func (m *TForm1) completeRegionPick(info regionPickInfo) {
 	m.persistVision()
 	m.stopGlyphHarvest("")
 	slogf("坐标区已设置：客户区 (%d,%d) %d×%d", rx, ry, w, h)
+	if m.vision.useOCR() {
+		m.glyphPending = nil
+		m.showNotice("坐标区已保存：使用本地 OCR 识别坐标（无需学习字形）")
+		return
+	}
 
 	img, err := captureClientRegion(hwnd, rx, ry, w, h)
 	if err != nil {
@@ -344,12 +358,29 @@ func (m *TForm1) startMoveCalibration() {
 		return
 	}
 	if m.vision.Process == "" && m.vision.Pid == 0 {
-		m.showHint("先「绑定窗口」并框选学习坐标区", true)
+		m.showHint("先「绑定窗口」并框选坐标区", true)
 		return
 	}
-	if !m.vision.regionReady() || len(m.vision.Glyphs) == 0 {
+	if !m.vision.coordsReady() {
 		m.showHint("先「框选坐标位置」坐标区，再校准移动", true)
 		return
+	}
+	if m.vision.useOCR() {
+		if _, err := DefaultOCREngine(); err != nil {
+			m.showHint("本地 OCR 初始化失败："+err.Error(), true)
+			return
+		}
+		if inputRouteCurrent() == routeMessage {
+			if messageTargetBound() {
+				if msg := ocrPreflightTargetWindow(m.vision.Process, m.vision.Pid); msg != "" {
+					m.showHint(msg, true)
+					return
+				}
+			} else {
+				m.showHint("OCR 校准需要目标画面可见：窗口消息模式请先绑定窗口并切到游戏前台", true)
+				return
+			}
+		}
 	}
 	m.abortGlyphLearning()
 	m.calibLeft = 3
@@ -425,8 +456,14 @@ func (m *TForm1) visionStatusText() string {
 	if v.Process == "" && v.Pid == 0 {
 		return "自动走到坐标：先按「输入方式」行右侧的「绑定窗口」（3 秒后取当前前台窗口）"
 	}
-	if !v.regionReady() {
+	if !v.coordsReady() {
 		return "自动走到坐标：按「框选坐标位置」圈住坐标数字"
+	}
+	if v.useOCR() {
+		if !v.Calibrated {
+			return "自动走到坐标：OCR 坐标已就绪，点「校准移动」"
+		}
+		return ""
 	}
 	if len(v.Glyphs) == 0 {
 		return "自动走到坐标：点「导入模板」导入数字模板，或「框选坐标位置」学习"
@@ -436,8 +473,8 @@ func (m *TForm1) visionStatusText() string {
 
 // refreshVisionLiveState 刷新「实时坐标」行（每 500ms）；识别失败只在原因变化时记一条日志
 func (m *TForm1) refreshVisionLiveState() {
-	if m.LabelVisionState == nil || !m.Visible() {
-		return // 窗口不在屏幕（托盘）时不反复截图
+	if m.LabelVisionState == nil || !m.Visible() || !m.isScriptMode() || !m.LabelVisionState.Visible() {
+		return // 窗口不在屏幕/不在脚本模式/不在走位动作时不反复截图+OCR
 	}
 	text, note := m.visionLiveText()
 	m.LabelVisionState.SetCaption(text)
@@ -458,12 +495,12 @@ func (m *TForm1) visionLiveText() (text string, note string) {
 	if m.run.state() != stateStopped || m.recording || m.calib != nil {
 		return "实时坐标: —", ""
 	}
-	_, _, raw, err := readScreenCoords(v)
+	x, y, raw, err := readScreenCoords(v)
 	if err != nil {
 		return "实时坐标: —", err.Error()
 	}
-	if raw == "" {
+	if raw == "" && x == 0 && y == 0 {
 		return "实时坐标: —", ""
 	}
-	return "实时坐标: " + raw, ""
+	return fmt.Sprintf("实时坐标: %d:%d", x, y), ""
 }

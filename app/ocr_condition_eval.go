@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // ---------- OCR 条件规则评估：数值比较、重复规则实例分配与诊断 ----------
@@ -47,6 +49,114 @@ func ocrRuleAttrKey(rule ocrConditionRule) string {
 	return compactOCRText(rule.Attribute)
 }
 
+// ocrGenericPairs 从视觉行里提取“属性 = 数值”供测试识别核对，不参与规则。
+// 每条视觉行只取第一个数值 token，并去掉属性后面的分隔符/一两个 OCR 噪声字母。
+func ocrGenericPairs(lines []ocrVisualLine) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, line := range lines {
+		if len(line.Tokens) == 0 {
+			continue
+		}
+		tok := line.Tokens[0]
+		runes := []rune(line.Text)
+		if tok.Start <= 0 || tok.Start > len(runes) {
+			continue
+		}
+		prefix := runes[:tok.Start]
+		end := len(prefix)
+		for end > 0 {
+			r := prefix[end-1]
+			switch {
+			case unicode.IsSpace(r), ocrValueSeparator(r), r == '十':
+				end--
+			case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z':
+				end-- // 属性后的一两个 OCR 噪声字母
+			default:
+				goto trimmed
+			}
+		}
+	trimmed:
+		attr := strings.TrimSpace(string(prefix[:end]))
+		if attr == "" {
+			continue
+		}
+		item := attr + " = " + ocrNumberDisplay(tok.Number)
+		if !seen[item] {
+			seen[item] = true
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// ocrAlternateDecimalNumber 处理 OCR 把小数点插错/插多的百分比：
+// 例如 18.7% 实际是 187%、1.9% 实际是 19%。只在期望值是整数时启用；
+// 把数字中的小数点全部去掉，得到一个备选值。
+func ocrAlternateDecimalNumber(actual, expected ocrNumber) (ocrNumber, bool) {
+	if math.Abs(expected.Value-math.Trunc(expected.Value)) > ocrCondNumberEps {
+		return actual, false // 期望值本身带小数：保留正常小数语义
+	}
+	raw := compactOCRText(actual.Raw)
+	if raw == "" {
+		return actual, false
+	}
+	var digits strings.Builder
+	dots := 0
+	sign := 1.0
+	for _, r := range raw {
+		switch {
+		case r >= '0' && r <= '9':
+			digits.WriteRune(r)
+		case r == '+':
+			// 正号忽略
+		case r == '-':
+			sign = -1
+		case r == '.' || r == ',' || r == '。':
+			dots++
+		case r == '%':
+			// 百分号单独处理
+		default:
+			if d, ok := ocrConfusionDigit(r); ok {
+				digits.WriteRune(d)
+				continue
+			}
+			return actual, false
+		}
+	}
+	if dots == 0 || digits.Len() == 0 {
+		return actual, false
+	}
+	v, err := strconv.ParseFloat(digits.String(), 64)
+	if err != nil {
+		return actual, false
+	}
+	return ocrNumber{Value: v * sign, Percent: actual.Percent, Raw: actual.Raw, Repaired: true}, true
+}
+
+// ocrEffectiveNumber 返回通过容错比较实际生效的数值；corrected=true 表示用了
+// “去掉小数点”的 OCR 修正值。≠ 不做修正，避免把 19.0% 错当成 190% 而判为不等。
+func ocrEffectiveNumber(actual, expected ocrNumber, op string) (ocrNumber, bool) {
+	if ocrCompareNumber(actual, expected, op) {
+		return actual, false
+	}
+	if op == ocrCondOpNe {
+		return actual, false
+	}
+	if alt, ok := ocrAlternateDecimalNumber(actual, expected); ok && ocrCompareNumber(alt, expected, op) {
+		return alt, true
+	}
+	return actual, false
+}
+
+func ocrCompareNumberTolerant(actual, expected ocrNumber, op string) bool {
+	if ocrCompareNumber(actual, expected, op) {
+		return true
+	}
+	_, corrected := ocrEffectiveNumber(actual, expected, op)
+	return corrected
+}
+
 func ocrRuleFailSummary(rule ocrConditionRule, occurrence int, candidates []ocrConditionCandidate, matchedCands int, blocked bool) string {
 	rule = rule.normalized()
 	attr := strings.TrimSpace(rule.Attribute)
@@ -77,6 +187,9 @@ func ocrRuleFailSummary(rule ocrConditionRule, occurrence int, candidates []ocrC
 // ocrCandidateCost 衡量“识别值离期望值有多远”，匹配时优先选更接近的实例：
 // ≥/> 取比期望值大得最少的值，≤/< 取小得最少的值，= 取绝对差，≠ 不区分。
 func ocrCandidateCost(actual, expected ocrNumber, op string) float64 {
+	if effective, corrected := ocrEffectiveNumber(actual, expected, op); corrected {
+		actual = effective
+	}
 	a, b := actual.Value, expected.Value
 	switch op {
 	case ocrCondOpGt, ocrCondOpGe:
@@ -167,7 +280,7 @@ func ocrEvaluateVisualLines(lines []ocrVisualLine, rules []ocrConditionRule) ocr
 			eval.Candidates = append(eval.Candidates, desc)
 		}
 		for ci := range cands {
-			if ocrCompareNumber(cands[ci].Number, expected, rule.Op) {
+			if ocrCompareNumberTolerant(cands[ci].Number, expected, rule.Op) {
 				info.valid = append(info.valid, ci)
 			}
 		}
@@ -235,9 +348,18 @@ func ocrEvaluateVisualLines(lines []ocrVisualLine, rules []ocrConditionRule) ocr
 		if ruleMatch[ri] >= 0 {
 			chosen := instances[ruleMatch[ri]]
 			eval.Passed++
-			match := fmt.Sprintf("%s → %s（第%d行）", info.rule.text(), ocrNumberDisplay(chosen.Number), chosen.Line+1)
+			display := chosen.Number
+			corrected := false
+			if eff, ok := ocrEffectiveNumber(chosen.Number, info.expected, info.rule.Op); ok {
+				display, corrected = eff, true
+			}
+			valueText := ocrNumberDisplay(display)
+			if corrected {
+				valueText += "（OCR修正）"
+			}
+			match := fmt.Sprintf("%s → %s（第%d行）", info.rule.text(), valueText, chosen.Line+1)
 			if chosen.CrossLine {
-				match = fmt.Sprintf("%s → %s（第%d行属性 / 第%d行数值）", info.rule.text(), ocrNumberDisplay(chosen.Number), chosen.Line+1, chosen.ValueLine+1)
+				match = fmt.Sprintf("%s → %s（第%d行属性 / 第%d行数值）", info.rule.text(), valueText, chosen.Line+1, chosen.ValueLine+1)
 			}
 			eval.Matches = append(eval.Matches, match)
 			continue

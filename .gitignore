@@ -5,6 +5,9 @@
 docs/_shotcfg_*/
 build/_*/
 
+# Generated OCR panel test data (scripts/gen-ocr-panel-testdata.ps1)
+app/testdata/ocr_panel/
+
 # Designer build output
 build/
 

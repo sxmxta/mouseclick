@@ -19,6 +19,7 @@ const (
 
 type ocrCaptureFunc func(x, y, w, h int32) (*image.Gray, error)
 type ocrRecognizeFunc func(img image.Image) ([]OCRLine, error)
+type ocrLineRecognizeFunc func(img image.Image) (OCRLine, error)
 type ocrSleepFunc func(stop <-chan struct{}, d time.Duration) bool
 
 // ocrConditionPhase 用于主界面显示当前检查进行到哪一步。
@@ -60,13 +61,14 @@ type ocrCheckResult struct {
 
 // ocrConditionChecker 每轮连点运行创建一个；配置和区域在创建时固定为快照。
 type ocrConditionChecker struct {
-	cfg       ocrConditionConfig
-	region    ocrRegion
-	capture   ocrCaptureFunc
-	recognize ocrRecognizeFunc
-	sleep     ocrSleepFunc
-	cache     *ocrConditionCache
-	onPhase   func(ocrConditionPhase)
+	cfg           ocrConditionConfig
+	region        ocrRegion
+	capture       ocrCaptureFunc
+	recognize     ocrRecognizeFunc
+	recognizeLine ocrLineRecognizeFunc
+	sleep         ocrSleepFunc
+	cache         *ocrConditionCache
+	onPhase       func(ocrConditionPhase)
 
 	last    *verifyShot // 上一张用于变化比较的图，只保留一张
 	lastKey string
@@ -287,6 +289,7 @@ func (ck *ocrConditionChecker) recognizeAndEvaluate(stop <-chan struct{}, frame 
 			return ocrCheckResult{Outcome: ocrCheckCanceled, Key: frame.key, OCRUsed: true}
 		}
 		lines := ocrBuildVisualLines(raw)
+		lines = ocrSupplementVisualLines(img, lines, ck.cfg.Rules, ck.recognizeLine)
 		cached = ocrConditionCached{
 			raw:   append([]OCRLine(nil), raw...),
 			lines: lines,

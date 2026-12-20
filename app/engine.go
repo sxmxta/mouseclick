@@ -66,13 +66,14 @@ type ocrConditionRunStatus struct {
 }
 
 // ocrConditionStart 是开始连点时交给 clicker 的条件快照；
-// capture / recognize / sleep 为空时使用生产实现，测试可注入假依赖。
+// capture / recognize / recognizeLine / sleep 为空时使用生产实现，测试可注入假依赖。
 type ocrConditionStart struct {
-	cfg       ocrConditionConfig
-	region    ocrRegion
-	capture   ocrCaptureFunc
-	recognize ocrRecognizeFunc
-	sleep     ocrSleepFunc
+	cfg           ocrConditionConfig
+	region        ocrRegion
+	capture       ocrCaptureFunc
+	recognize     ocrRecognizeFunc
+	recognizeLine ocrLineRecognizeFunc
+	sleep         ocrSleepFunc
 }
 
 // clicker 连点引擎：配置由 UI 线程写入，点击循环在独立 goroutine 中运行
@@ -185,6 +186,7 @@ func (c *clicker) startWithOCR(req *ocrConditionStart) bool {
 	var checker *ocrConditionChecker
 	if req != nil && req.cfg.Enabled {
 		checker = newOCRConditionChecker(req.cfg, req.region, req.capture, req.recognize)
+		checker.recognizeLine = req.recognizeLine
 		if req.sleep != nil {
 			checker.sleep = req.sleep
 		}

@@ -579,6 +579,12 @@ func (m *TForm1) applyModeUI() {
 		return
 	}
 	m.showSeqMode(false)
+	if m.visionStateTimer != nil {
+		m.visionStateTimer.SetEnabled(false)
+	}
+	if m.LabelVisionState != nil {
+		m.LabelVisionState.SetVisible(false)
+	}
 
 	var delta, extra int32
 	if !double {
@@ -779,11 +785,22 @@ func (m *TForm1) movePreflight(steps []seqStep) string {
 	if v.Process == "" && v.Pid == 0 {
 		return "步骤里有自动走到坐标：先在「输入方式」行点「绑定窗口」"
 	}
-	if !v.regionReady() {
+	if !v.coordsReady() {
 		return "步骤里有自动走到坐标：先「框选坐标位置」坐标区"
 	}
-	if len(v.Glyphs) == 0 {
-		return "步骤里有自动走到坐标：先「框选坐标位置」学习字形，或点「导入模板」"
+	if v.useOCR() {
+		if _, err := DefaultOCREngine(); err != nil {
+			return "步骤里有自动走到坐标：本地 OCR 初始化失败：" + err.Error()
+		}
+		if inputRouteCurrent() == routeMessage {
+			if messageTargetBound() {
+				if msg := ocrPreflightTargetWindow(v.Process, v.Pid); msg != "" {
+					return msg
+				}
+			} else {
+				return "OCR 走位需要目标画面可见：窗口消息模式请先绑定窗口并切到游戏前台"
+			}
+		}
 	}
 	if !v.Calibrated {
 		return "步骤里有自动走到坐标：先「校准移动」"

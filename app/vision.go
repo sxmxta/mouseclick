@@ -15,10 +15,12 @@ import (
 // ---------- 识图寻路的数据模型 ----------
 
 const (
-	maxGlyphs     = 32
-	glyphMaxDim   = 64
-	glyphScoreMin = 0.80 // 字形匹配低于该分数视为认不出
-	regionMaxDim  = 480
+	maxGlyphs           = 32
+	glyphMaxDim         = 64
+	glyphScoreMin       = 0.80 // 字形匹配低于该分数视为认不出
+	regionMaxDim        = 480
+	coordSourceOCR      = "ocr"
+	coordSourceTemplate = "template"
 )
 
 // glyphTpl 一个学习好的字形模板：二值位图，1 表示前景笔画
@@ -30,19 +32,20 @@ type glyphTpl struct {
 
 // visionConfig 识图寻路的全局设置：绑定窗口、坐标截图区、字形模板、走位校准结果
 type visionConfig struct {
-	Process    string              `json:"process"`            // 目标进程 exe 名（小写保存）
-	Pid        uint32              `json:"pid,omitempty"`      // 绑定时进程号，进程名查不到时兜底
-	WinTitle   string              `json:"winTitle,omitempty"` // 最近绑定的窗口标题，仅用于界面显示
-	RegionX    int32               `json:"regionX"`
-	RegionY    int32               `json:"regionY"`
-	RegionW    int32               `json:"regionW"`
-	RegionH    int32               `json:"regionH"`
-	Glyphs     map[string]glyphTpl `json:"glyphs,omitempty"`
-	MoveButton string              `json:"moveButton,omitempty"` // 走位点击键：right=右键；空=左键（校准自动探测）
-	AnchorX    float64             `json:"anchorX"`
-	AnchorY    float64             `json:"anchorY"`
-	Matrix     [4]float64          `json:"matrix"` // 屏幕像素增量→坐标增量，行主：[m11 m12; m21 m22]
-	Calibrated bool                `json:"calibrated"`
+	Process     string              `json:"process"`            // 目标进程 exe 名（小写保存）
+	Pid         uint32              `json:"pid,omitempty"`      // 绑定时进程号，进程名查不到时兜底
+	WinTitle    string              `json:"winTitle,omitempty"` // 最近绑定的窗口标题，仅用于界面显示
+	RegionX     int32               `json:"regionX"`
+	RegionY     int32               `json:"regionY"`
+	RegionW     int32               `json:"regionW"`
+	RegionH     int32               `json:"regionH"`
+	Glyphs      map[string]glyphTpl `json:"glyphs,omitempty"`
+	MoveButton  string              `json:"moveButton,omitempty"`  // 走位点击键：right=右键；空=左键（校准自动探测）
+	CoordSource string              `json:"coordSource,omitempty"` // ocr=本地 OCR（默认）；template=数字字形模板
+	AnchorX     float64             `json:"anchorX"`
+	AnchorY     float64             `json:"anchorY"`
+	Matrix      [4]float64          `json:"matrix"` // 屏幕像素增量→坐标增量，行主：[m11 m12; m21 m22]
+	Calibrated  bool                `json:"calibrated"`
 }
 
 func (v visionConfig) normalized() visionConfig {
@@ -112,7 +115,19 @@ func (v visionConfig) normalized() visionConfig {
 	} else {
 		v.MoveButton = ""
 	}
+	v.CoordSource = strings.ToLower(strings.TrimSpace(v.CoordSource))
+	if v.CoordSource != coordSourceTemplate {
+		v.CoordSource = coordSourceOCR // 默认使用本地 OCR 识别坐标，模板仅作兼容回退
+	}
 	return v
+}
+
+// useOCR 坐标识别是否走本地 OCR（默认）；template 时才要求学习/导入字形模板。
+func (v visionConfig) useOCR() bool { return v.CoordSource != coordSourceTemplate }
+
+// coordsReady 坐标区可用：OCR 模式不需要字形模板。
+func (v visionConfig) coordsReady() bool {
+	return v.regionReady() && (v.useOCR() || len(v.Glyphs) > 0)
 }
 
 // moveButton 走位点击用的鼠标键：校准自动探测出右键就存 right，默认左键
@@ -755,9 +770,8 @@ func recognizeRegionImage(img *image.Gray, v visionConfig) (x, y int32, text str
 	return 0, 0, txt, fmt.Errorf("识别结果「%s」里没有两段坐标数字：对照 logs/vision_fail.png 检查框是否圈全", txt)
 }
 
-// readScreenCoords 截取已绑定的游戏窗口坐标区并识别出当前 X/Y。
-// 严格按框选范围截图；识别见 recognizeRegionImage。
-func readScreenCoords(v visionConfig) (x, y int32, text string, err error) {
+// readScreenCoordsTemplate 用数字字形模板识别坐标；OCR 模式见 readScreenCoordsOCR。
+func readScreenCoordsTemplate(v visionConfig) (x, y int32, text string, err error) {
 	if v.Process == "" && v.Pid == 0 {
 		return 0, 0, "", fmt.Errorf("还没绑定游戏窗口")
 	}

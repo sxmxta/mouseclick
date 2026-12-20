@@ -14,9 +14,10 @@ import (
 
 // ocrNumber 是解析后的数值：Percent 仅表示原文本是否带 %，比较时按数值大小归一化。
 type ocrNumber struct {
-	Value   float64
-	Percent bool
-	Raw     string
+	Value    float64
+	Percent  bool
+	Raw      string
+	Repaired bool // OCR 修正过（字母混淆/多余小数点等），仅用于诊断/展示
 }
 
 // ocrTextBox 是归一化后的单个 OCR 文本框，用于去重与视觉行重建。
@@ -66,9 +67,10 @@ type ocrConditionCandidate struct {
 }
 
 // normalizeOCRText 统一全角 ASCII、全角空格、中文冒号与全角/特殊正负号/百分号。
+// “十”只在「前面是分隔符/空格、后面紧跟数字」时按正号处理，避免破坏“十步一杀”
+// 这类正常属性名；百分号的各种 OCR 变体也在这里统一。
 func normalizeOCRText(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
+	runes := make([]rune, 0, len(s))
 	for _, r := range s {
 		switch {
 		case r == '\u3000':
@@ -81,12 +83,45 @@ func normalizeOCRText(s string) string {
 			r = '+'
 		case r == '－' || r == '−' || r == '﹣' || r == '—' || r == '–':
 			r = '-'
-		case r == '％':
+		case r == '％' || r == '‰' || r == '﹪' || r == '℅':
 			r = '%'
+		case r == '⼗' || r == '〸':
+			r = '十'
 		}
-		b.WriteRune(r)
+		runes = append(runes, r)
 	}
-	return b.String()
+	for i, r := range runes {
+		if r != '十' {
+			continue
+		}
+		prev, next := rune(0), rune(0)
+		for j := i - 1; j >= 0; j-- {
+			if !unicode.IsSpace(runes[j]) {
+				prev = runes[j]
+				break
+			}
+		}
+		for j := i + 1; j < len(runes); j++ {
+			if !unicode.IsSpace(runes[j]) {
+				next = runes[j]
+				break
+			}
+		}
+		if next >= '0' && next <= '9' && prev != 0 && ocrValueSeparator(prev) {
+			runes[i] = '+'
+		}
+	}
+	return string(runes)
+}
+
+// ocrCanonicalRune 统一属性名比较时的常见字形混淆：实拍里游戏字体的“魔”
+// 很容易被识别成“廣”，而游戏属性名不会出现“廣”，因此匹配时视为同一字符。
+func ocrCanonicalRune(r rune) rune {
+	switch r {
+	case '廣':
+		return '魔'
+	}
+	return r
 }
 
 // compactOCRText 归一化并去掉所有空白；匹配时忽略 OCR 在汉字/数字之间插入的空格。
@@ -96,7 +131,7 @@ func compactOCRText(s string) string {
 	b.Grow(len(s))
 	for _, r := range s {
 		if !unicode.IsSpace(r) {
-			b.WriteRune(r)
+			b.WriteRune(ocrCanonicalRune(r))
 		}
 	}
 	return b.String()
@@ -199,21 +234,340 @@ func ocrTokenEnd(runes []rune, start int) (int, bool) {
 func ocrScanNumericTokens(runes []rune) []ocrNumericToken {
 	var out []ocrNumericToken
 	for i := 0; i < len(runes); {
-		end, ok := ocrTokenEnd(runes, i)
+		tok, end, ok := ocrParseObservedNumber(runes, i)
 		if !ok {
 			i++
 			continue
 		}
-		raw := string(runes[i:end])
-		num, err := parseOCRNumber(raw)
-		if err != nil {
+		out = append(out, tok)
+		if end <= i {
+			i++
+		} else {
 			i = end
-			continue
 		}
-		out = append(out, ocrNumericToken{Start: i, End: end, Number: num, Raw: raw})
-		i = end
 	}
 	return out
+}
+
+// ocrMergeSplitNumericTokens 合并被 OCR 拆成两段、中间只有空白的百分数，
+// 例如“1 7%”实际是“17%”。只在第二段带 %、两段都是纯数字时合并，
+// 避免把同一行里真正独立的两个数字误拼。
+func ocrMergeSplitNumericTokens(runes []rune, toks []ocrNumericToken) []ocrNumericToken {
+	if len(toks) < 2 {
+		return toks
+	}
+	out := make([]ocrNumericToken, 0, len(toks))
+	for _, tok := range toks {
+		if len(out) > 0 {
+			prev := out[len(out)-1]
+			if merged, ok := ocrMergeSplitPercent(runes, prev, tok); ok {
+				out[len(out)-1] = merged
+				continue
+			}
+			if merged, ok := ocrMergeSplitInteger(runes, prev, tok); ok {
+				out[len(out)-1] = merged
+				continue
+			}
+		}
+		out = append(out, tok)
+	}
+	return out
+}
+
+func ocrMergeSplitPercent(runes []rune, a, b ocrNumericToken) (ocrNumericToken, bool) {
+	if a.Number.Percent || !b.Number.Percent {
+		return ocrNumericToken{}, false
+	}
+	if !ocrTokenRawDigits(a.Raw) || !ocrTokenRawPercentDigits(b.Raw) {
+		return ocrNumericToken{}, false
+	}
+	if a.End > b.Start || b.Start > len(runes) {
+		return ocrNumericToken{}, false
+	}
+	for i := a.End; i < b.Start; i++ {
+		if !unicode.IsSpace(runes[i]) {
+			return ocrNumericToken{}, false
+		}
+	}
+	if math.Abs(a.Number.Value-math.Trunc(a.Number.Value)) > ocrCondNumberEps ||
+		math.Abs(b.Number.Value-math.Trunc(b.Number.Value)) > ocrCondNumberEps {
+		return ocrNumericToken{}, false
+	}
+	digits := ocrRawDigits(b.Raw)
+	if digits == "" {
+		return ocrNumericToken{}, false
+	}
+	scale := math.Pow(10, float64(len([]rune(digits))))
+	raw := a.Raw + b.Raw
+	merged := ocrNumericToken{
+		Start: a.Start,
+		End:   b.End,
+		Raw:   raw,
+		Number: ocrNumber{
+			Value:    a.Number.Value*scale + b.Number.Value,
+			Percent:  true,
+			Raw:      raw,
+			Repaired: true,
+		},
+	}
+	return merged, true
+}
+
+func ocrRawDigits(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// ocrMergeSplitInteger 合并被 OCR 拆成两段、中间只有空格的整数（61 728 → 61728）。
+// 只在第一段紧跟在分隔符（冒号/加号等）后、两段都是纯数字且总位数不超过 6 位时合并，
+// 避免把“第 2 层 3 号”这类文本里的独立数字误拼。
+func ocrMergeSplitInteger(runes []rune, a, b ocrNumericToken) (ocrNumericToken, bool) {
+	if a.Number.Percent || b.Number.Percent {
+		return ocrNumericToken{}, false
+	}
+	digitsA, okA := ocrTokenUnsignedDigits(a.Raw)
+	digitsB, okB := ocrTokenUnsignedDigits(b.Raw)
+	if !okA || !okB || len(digitsA)+len(digitsB) > 6 {
+		return ocrNumericToken{}, false
+	}
+	if a.End > b.Start || b.Start > len(runes) {
+		return ocrNumericToken{}, false
+	}
+	spaces := 0
+	for i := a.End; i < b.Start; i++ {
+		if !unicode.IsSpace(runes[i]) {
+			return ocrNumericToken{}, false
+		}
+		spaces++
+	}
+	// 扫描 token 时允许前导空格，b.Start 可能已经指向空格。
+	for i := b.Start; i < b.End && i < len(runes) && unicode.IsSpace(runes[i]); i++ {
+		spaces++
+	}
+	if spaces == 0 || !ocrTokenAfterValueSeparator(runes, a.Start) {
+		return ocrNumericToken{}, false
+	}
+	scale := math.Pow(10, float64(len([]rune(digitsB))))
+	raw := a.Raw + " " + b.Raw
+	merged := ocrNumericToken{
+		Start: a.Start,
+		End:   b.End,
+		Raw:   raw,
+		Number: ocrNumber{
+			Value:    a.Number.Value*scale + b.Number.Value,
+			Raw:      raw,
+			Repaired: true,
+		},
+	}
+	return merged, true
+}
+
+func ocrTokenUnsignedDigits(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "+") {
+		s = s[1:]
+	}
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if s == "" || len(ocrRawDigits(s)) != len([]rune(s)) {
+		return "", false
+	}
+	return s, true
+}
+
+func ocrTokenAfterValueSeparator(runes []rune, start int) bool {
+	j := start - 1
+	for j >= 0 && unicode.IsSpace(runes[j]) {
+		j--
+	}
+	if j < 0 {
+		return false
+	}
+	return ocrValueSeparator(runes[j]) || runes[j] == '十'
+}
+
+func ocrTokenRawDigits(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	return len(ocrRawDigits(s)) == len([]rune(s))
+}
+
+func ocrTokenRawPercentDigits(s string) bool {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(s))
+	if !strings.HasSuffix(s, "%") {
+		return false
+	}
+	body := strings.TrimSuffix(s, "%")
+	return body != "" && len(ocrRawDigits(body)) == len([]rune(body))
+}
+
+func ocrConfusionDigit(r rune) (rune, bool) {
+	switch r {
+	case 'O', 'o', 'D', 'd', 'Q', 'U':
+		return '0', true
+	case 'I', 'i', 'l', '|', '!':
+		return '1', true
+	case 'Z', 'z':
+		return '2', true
+	case 'S', 's':
+		return '5', true
+	case 'G':
+		return '6', true
+	case 'T':
+		return '7', true
+	case 'B':
+		return '8', true
+	case 'A':
+		return '4', true
+	}
+	return 0, false
+}
+
+func ocrDecimalSeparator(r rune) bool {
+	return r == '.' || r == ',' || r == '。'
+}
+
+func ocrIsActualDigit(r rune) bool { return r >= '0' && r <= '9' }
+
+// ocrParseObservedNumber 解析 OCR 行里的一个“观测量”数值：
+// 容忍数字混淆字母（O/0、I/1、S/5…）、百分号变体和空格；游戏属性数值不会
+// 出现小数点，OCR 插入的小数点一律当噪声，数字直接拼接（1.48% → 148%）。
+// 要求至少有一个真实数字；属性名里的汉字不会被当成数值。
+func ocrParseObservedNumber(runes []rune, start int) (ocrNumericToken, int, bool) {
+	fail := func() (ocrNumericToken, int, bool) { return ocrNumericToken{}, start, false }
+	if start < 0 || start >= len(runes) {
+		return fail()
+	}
+	i := start
+	sign := 1.0
+	repaired := false
+	switch runes[i] {
+	case '+':
+		i++
+	case '-':
+		sign = -1
+		i++
+	case '十':
+		// 正号被 OCR 成“十”：后面必须是数字才算数值，单独一个“十”不算
+		i++
+		repaired = true
+	}
+	for i < len(runes) && unicode.IsSpace(runes[i]) {
+		i++
+		repaired = true
+	}
+	coreStart := i
+	if coreStart >= len(runes) {
+		return fail()
+	}
+
+	// 以混淆字母开头的 token：必须是“字母+真实数字”，且前面不能紧贴另一个
+	// 字母（避免把 abc12 里的 bc 当成数字）。
+	if _, ok := ocrConfusionDigit(runes[coreStart]); ok {
+		if coreStart+1 >= len(runes) || !ocrIsActualDigit(runes[coreStart+1]) {
+			return fail()
+		}
+		if coreStart > 0 {
+			prev := runes[coreStart-1]
+			if unicode.IsLetter(prev) || ocrIsActualDigit(prev) {
+				return fail()
+			}
+		}
+	}
+
+	var intPart strings.Builder
+	actualDigits := 0
+	for i < len(runes) {
+		r := runes[i]
+		if ocrIsActualDigit(r) {
+			intPart.WriteRune(r)
+			actualDigits++
+			i++
+			continue
+		}
+		if d, ok := ocrConfusionDigit(r); ok {
+			// 混淆字母必须紧邻真实数字（前或后），避免把连续字母当数字
+			adj := (i > 0 && ocrIsActualDigit(runes[i-1])) || (i+1 < len(runes) && ocrIsActualDigit(runes[i+1]))
+			if !adj {
+				break
+			}
+			intPart.WriteRune(d)
+			repaired = true
+			i++
+			continue
+		}
+		if ocrDecimalSeparator(r) {
+			// 游戏属性数值没有小数：OCR 插入的小数点按噪声处理，
+			// 前后数字直接拼接（1.48% → 148%）；点后还夹空格时（2. 57）继续拼接。
+			repaired = true
+			i++
+			j := i
+			for j < len(runes) && unicode.IsSpace(runes[j]) {
+				j++
+			}
+			if j > i && j < len(runes) && (ocrIsActualDigit(runes[j]) || ocrIsConfusedDigit(runes[j])) {
+				i = j
+			}
+			continue
+		}
+		break
+	}
+	if actualDigits == 0 {
+		return fail()
+	}
+
+	// 百分号允许中间夹空格（如 19 %），但普通数字后的空格只算 token 结束。
+	j := i
+	spaces := 0
+	for j < len(runes) && unicode.IsSpace(runes[j]) {
+		j++
+		spaces++
+	}
+	percent := false
+	if j < len(runes) && runes[j] == '%' {
+		percent = true
+		if spaces > 0 {
+			repaired = true
+		}
+		for j < len(runes) && runes[j] == '%' {
+			j++
+		}
+	} else {
+		j = i
+	}
+	numStr := intPart.String()
+	if numStr == "" {
+		numStr = "0"
+	}
+	v, err := strconv.ParseFloat(numStr, 64)
+	if err != nil {
+		return fail()
+	}
+	v *= sign
+	raw := string(runes[start:j])
+	num := ocrNumber{Value: v, Percent: percent, Raw: raw, Repaired: repaired}
+	return ocrNumericToken{Start: start, End: j, Number: num, Raw: raw}, j, true
+}
+
+func ocrIsConfusedDigit(r rune) bool {
+	_, ok := ocrConfusionDigit(r)
+	return ok
 }
 
 func ocrRectArea(r image.Rectangle) int64 {
@@ -458,6 +812,7 @@ func ocrBuildVisualLines(raw []OCRLine) []ocrVisualLine {
 		text := sb.String()
 		lineRunes := []rune(text)
 		toks := ocrScanNumericTokens(lineRunes)
+		toks = ocrMergeSplitNumericTokens(lineRunes, toks)
 		for i := range toks {
 			toks[i].Box = ocrBoxRangeBox(ocrVisualLine{Box: box, Segments: segs}, toks[i].Start, toks[i].End)
 		}
@@ -504,10 +859,26 @@ func ocrAllSeparators(runes []rune) bool {
 // 精确匹配用它检查「属性名前」和「属性名与数值之间」：允许 OCR 混入随机符号干扰，
 // 但不允许再出现其它文字或数字，避免把「攻击速度」误当成「攻击」。
 func ocrOnlyValueNoise(runes []rune) bool {
+	latinRun := 0
 	for _, r := range runes {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		if unicode.IsDigit(r) {
 			return false
 		}
+		if r == '十' {
+			latinRun = 0 // OCR 把正号识别成“十”时，允许它作为属性/数值之间的噪声
+			continue
+		}
+		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' {
+			latinRun++
+			if latinRun > 2 { // 一两个孤立字母当噪声；连续单词仍视为其它文字
+				return false
+			}
+			continue
+		}
+		if unicode.IsLetter(r) { // 汉字/其它文字：不允许夹在属性与数值之间
+			return false
+		}
+		latinRun = 0
 	}
 	return true
 }
@@ -577,7 +948,7 @@ func ocrLineCompactWithIndex(s string) (compact []rune, idx []int) {
 		if unicode.IsSpace(r) {
 			continue
 		}
-		compact = append(compact, r)
+		compact = append(compact, ocrCanonicalRune(r))
 		idx = append(idx, i)
 	}
 	idx = append(idx, len(orig))
