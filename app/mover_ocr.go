@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// moveOCRWaitTimeout 点击后等待坐标开始变化的上限；像素轮询能快速发现移动，
+// 不需要像“每拍 OCR”那样等满 6 秒。
+const moveOCRWaitTimeout = 2600 * time.Millisecond
+
 // execMoveOCR 是 OCR 坐标模式下的点击走位：
 // 读坐标 → 点击目标方向上的一个点 → 等坐标变化 → 重新计算，直到进入误差范围。
 // 不依赖“按住鼠标连续推光标”，更适合点击寻路的游戏；每一步都由 OCR 复核。
@@ -14,7 +18,7 @@ func (r *runner) execMoveOCR(stop <-chan struct{}, st seqStep, v visionConfig) b
 		r.moveFail("还没绑定游戏窗口（先在「输入方式」行点『绑定窗口』）")
 		return false
 	}
-	if !v.coordsReady() {
+	if !v.regionReady() {
 		r.moveFail("坐标区还没准备好（先「框选坐标位置」）")
 		return false
 	}
@@ -50,6 +54,7 @@ func (r *runner) execMoveOCR(stop <-chan struct{}, st seqStep, v visionConfig) b
 	stuck := 0
 	bestDist := math.Inf(1)
 	bestSame := 0
+	var blockedUntil [8]time.Time // 本次运行内“点了不走”的方向冷却，避免反复撞墙
 
 	for iter := 0; ; iter++ {
 		if timeout > 0 && time.Since(startAt) >= timeout {
@@ -104,7 +109,14 @@ func (r *runner) execMoveOCR(stop <-chan struct{}, st seqStep, v visionConfig) b
 			continue
 		}
 
-		px, py, okw := v.worldToScreen(dx, dy)
+		aimX, aimY := dx, dy
+		attemptIdx := ocrDirectionIndex(dx, dy)
+		if stuck > 0 {
+			// 连续没走动：在游戏坐标空间里按 +45°/-45° 交替向外挑一个
+			// 近期没被挡住的方向点击，绕过墙角/贴边 NPC。
+			aimX, aimY, attemptIdx = ocrEscapeAim(dx, dy, &blockedUntil, attemptIdx)
+		}
+		px, py, okw := v.worldToScreen(aimX, aimY)
 		if !okw {
 			r.moveFail("移动校准数据无效，请重新校准")
 			return false
@@ -120,16 +132,6 @@ func (r *runner) execMoveOCR(stop <-chan struct{}, st seqStep, v visionConfig) b
 		} else if dist > moveMaxStepPx {
 			px, py = px*moveMaxStepPx/dist, py*moveMaxStepPx/dist
 			dist = moveMaxStepPx
-		}
-		if stuck > 0 {
-			// 连续没走动：左右交替偏转点击方向，绕过墙角/贴边 NPC
-			ang := math.Atan2(py, px)
-			sign := 1.0
-			if stuck%2 == 0 {
-				sign = -1
-			}
-			ang += sign * math.Min(0.9, 0.3+0.15*float64(stuck))
-			px, py = math.Cos(ang)*dist, math.Sin(ang)*dist
 		}
 		cx := v.AnchorX + px
 		cy := v.AnchorY + py
@@ -169,11 +171,12 @@ func (r *runner) execMoveOCR(stop <-chan struct{}, st seqStep, v visionConfig) b
 			return false
 		}
 
-		nx, ny, changed, okc := r.waitOCRMoveCoords(stop, v, curX, curY, movePollTimeout+1500*time.Millisecond)
+		nx, ny, changed, okc := r.waitOCRMoveCoords(stop, v, curX, curY, moveOCRWaitTimeout)
 		if !okc {
 			return false
 		}
 		if !changed {
+			blockedUntil[attemptIdx] = time.Now().Add(5 * time.Second)
 			stuck++
 			slogf("OCR 走位未移动（第 %d 次）：当前 (%d,%d) 目标 (%d,%d)", stuck, curX, curY, st.X, st.Y)
 			r.setMoveInfo(fmt.Sprintf("角色暂未移动（第 %d 次），继续尝试：当前 (%d,%d)", stuck, curX, curY))
@@ -200,36 +203,104 @@ func (r *runner) execMoveOCR(stop <-chan struct{}, st seqStep, v visionConfig) b
 		}
 		curX, curY = nx, ny
 		stuck = 0
+		blockedUntil = [8]time.Time{} // 走动成功：清空障碍方向记忆
 	}
 }
 
-// waitOCRMoveCoords 点击后等坐标变化；OCR 读数较慢，只要连续两次读到不同的
-// 新坐标就认为已经在走，不要求角色先停稳（点击寻路时坐标会连续变化）。
+// waitOCRMoveCoords 点击后先轮询坐标区像素（不跑 OCR）：画面开始变化并稳定下来后
+// 只识别一次。画面一直抖动时最多每 900ms 兜底识别一次，避免每拍都跑模型。
 func (r *runner) waitOCRMoveCoords(stop <-chan struct{}, v visionConfig, prevX, prevY int32, timeout time.Duration) (x, y int32, changed, ok bool) {
-	deadline := time.Now().Add(timeout)
-	gotDifferent := false
+	startAt := time.Now()
+	deadline := startAt.Add(timeout)
+	start, err := captureCoordsImage(v)
+	if err != nil {
+		return prevX, prevY, false, true
+	}
+	// 点击后角色可能已经走了一段：首帧优先复用指纹缓存判读一次（画面没变时命中缓存，
+	// 不会真的跑模型），避免把“已经变化”的坐标当成基线而漏掉移动。
+	if nx, ny, _, rerr := recognizeCoordsOCRImage(start, v); rerr == nil && (nx != prevX || ny != prevY) {
+		return nx, ny, true, true
+	}
+	startKey := ocrCoordFingerprint(start, v)
+	lastKey := startKey
+	stable := 0
+	moved := false
+	lastAttempt := startAt
 	for {
 		if code := stopCode(stop); code != guardOK {
 			r.setStopReason(code)
 			return 0, 0, false, false
 		}
-		nx, ny, _, err := readScreenCoords(v)
+		img, err := captureCoordsImage(v)
 		if err == nil {
-			if nx != prevX || ny != prevY {
-				if gotDifferent {
-					return nx, ny, true, true
+			key := ocrCoordFingerprint(img, v)
+			if key != startKey {
+				moved = true
+			}
+			if moved {
+				if key == lastKey {
+					stable++
+				} else {
+					stable = 0
 				}
-				gotDifferent = true
-			} else {
-				gotDifferent = false
+				lastKey = key
+				settled := stable >= 1 && time.Since(lastAttempt) >= 150*time.Millisecond
+				unstableDue := time.Since(lastAttempt) >= 900*time.Millisecond
+				if settled || unstableDue {
+					lastAttempt = time.Now()
+					nx, ny, _, rerr := recognizeCoordsOCRImage(img, v)
+					if rerr == nil {
+						if nx != prevX || ny != prevY {
+							return nx, ny, true, true
+						}
+						// 画面变了但坐标没变：以当前帧为新基线，等下一次变化。
+						startKey = key
+						moved = false
+						stable = 0
+					}
+				}
 			}
 		}
 		if time.Now().After(deadline) {
+			// 超时前再兜底判读一次：坐标可能在首帧之前就已经变了。
+			if img, err := captureCoordsImage(v); err == nil {
+				if nx, ny, _, rerr := recognizeCoordsOCRImage(img, v); rerr == nil && (nx != prevX || ny != prevY) {
+					return nx, ny, true, true
+				}
+			}
 			return prevX, prevY, false, true
 		}
-		if code := sleepGuard(stop, movePollMs*time.Millisecond); code != guardOK {
+		if code := sleepGuard(stop, 40*time.Millisecond); code != guardOK {
 			r.setStopReason(code)
 			return 0, 0, false, false
 		}
 	}
+}
+
+// ocrDirectionIndex 把游戏坐标方向量化成 0..7（0=右，顺时针每档 45°）。
+func ocrDirectionIndex(dx, dy float64) int {
+	idx := int(math.Round(math.Atan2(dy, dx) / (math.Pi / 4)))
+	return ((idx % 8) + 8) % 8
+}
+
+// ocrEscapeAim 在游戏坐标空间里选绕行方向：先 ±45°、再 ±90°…向外，
+// 跳过 5 秒内试过且没走动的方向；8 个方向都在冷却时清空记忆重新开始。
+func ocrEscapeAim(dx, dy float64, blocked *[8]time.Time, base int) (ax, ay float64, idx int) {
+	length := math.Hypot(dx, dy)
+	if length < 1e-6 {
+		return dx, dy, base
+	}
+	now := time.Now()
+	for _, off := range moveEscapeOrder {
+		i := ((base+off)%8 + 8) % 8
+		if blocked[i].After(now) {
+			continue
+		}
+		ang := float64(i) * (math.Pi / 4)
+		return math.Cos(ang) * length, math.Sin(ang) * length, i
+	}
+	*blocked = [8]time.Time{}
+	i := ((base+1)%8 + 8) % 8
+	ang := float64(i) * (math.Pi / 4)
+	return math.Cos(ang) * length, math.Sin(ang) * length, i
 }

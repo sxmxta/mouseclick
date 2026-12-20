@@ -126,13 +126,10 @@ func (m *TForm1) initSequenceUI() {
 	m.BtnExportCfg = m.seqButton(sb, "导出", 144, 378, 40, 24, func(lcl.IObject) { m.exportScriptConfig() })
 	m.BtnExportCfg.SetHint("把完整脚本配置导出成 JSON 文件")
 	m.BtnExportCfg.SetShowHint(true)
-	m.BtnGlyphImport = m.seqButton(sb, "导入模板", 188, 378, 68, 24, func(lcl.IObject) { m.importGlyphTemplates() })
-	m.BtnGlyphImport.SetHint("导入数字模板：0.png–9.png，分隔符可选 mh.png=冒号；所有「自动走到坐标」步骤共用（全局设置）")
-	m.BtnGlyphImport.SetShowHint(true)
-	m.BtnShowLog = m.seqButton(sb, "执行日志", 260, 378, 64, 24, func(lcl.IObject) { m.toggleLogPanel() })
+	m.BtnShowLog = m.seqButton(sb, "执行日志", 188, 378, 64, 24, func(lcl.IObject) { m.toggleLogPanel() })
 	m.BtnShowLog.SetHint("打开 / 关闭主窗右侧的执行日志面板")
 	m.BtnShowLog.SetShowHint(true)
-	m.BtnHelp = m.seqButton(sb, "说明", 328, 378, 48, 24, func(lcl.IObject) { m.toggleHelpWindow() })
+	m.BtnHelp = m.seqButton(sb, "说明", 256, 378, 48, 24, func(lcl.IObject) { m.toggleHelpWindow() })
 	m.BtnHelp.SetHint("查看脚本使用说明（大白话版）：开着小窗也能继续操作")
 	m.BtnHelp.SetShowHint(true)
 	m.initLogPanel()
@@ -539,11 +536,10 @@ func (m *TForm1) layoutSeqFields() {
 	m.LabelRepeat.SetTop(322 + shift)
 	m.EditRepeat.SetTop(314 + shift)
 
-	// 导入 / 导出 / 导入模板 / 执行日志 / 说明 工具行
+	// 导入 / 导出 / 执行日志 / 说明 工具行
 	toolTop := 354 + shift + vshift
 	m.BtnImportCfg.SetTop(toolTop)
 	m.BtnExportCfg.SetTop(toolTop)
-	m.BtnGlyphImport.SetTop(toolTop)
 	m.BtnShowLog.SetTop(toolTop)
 	m.BtnHelp.SetTop(toolTop)
 
@@ -1146,7 +1142,6 @@ func (m *TForm1) toggleRecord() {
 		return
 	}
 	m.cancelCalib()
-	m.abortGlyphLearning()
 	m.engine.stop()
 	m.run.stop()
 	m.run.clearResult()

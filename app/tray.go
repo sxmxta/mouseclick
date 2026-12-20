@@ -95,7 +95,6 @@ func (m *TForm1) releaseRuntime() {
 	}
 	m.runtimeReleased = true
 	m.cancelCalib()
-	m.abortGlyphLearning()
 	m.hideOCRConditionSettings()
 	m.hideOCREngineSettings()
 	cancelPickRegionOverlay()

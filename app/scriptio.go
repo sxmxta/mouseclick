@@ -77,7 +77,7 @@ func (m *TForm1) applyImportedHotkeys(startName, recName string) (string, string
 
 const scriptConfigKind = "script-config"
 
-// exportScriptConfig 把当前脚本配置（含识图/校准/字形模板）导出成 JSON 文件
+// exportScriptConfig 把当前脚本配置（含识图/校准）导出成 JSON 文件
 func (m *TForm1) exportScriptConfig() {
 	if !m.scriptIdle("导出配置") {
 		return
@@ -132,7 +132,6 @@ func (m *TForm1) importScriptConfig() {
 	if !m.scriptIdle("导入配置") {
 		return
 	}
-	m.abortGlyphLearning()
 	dlg := lcl.NewOpenDialog(m)
 	defer dlg.Free()
 	dlg.SetTitle("导入脚本配置")
@@ -178,7 +177,7 @@ func (m *TForm1) importScriptConfig() {
 	if exp.InputMode == inputModeMessage {
 		im = inputModeMessage
 	}
-	if len(seqCfg.Steps) == 0 && vis.Process == "" && vis.Pid == 0 && len(vis.Glyphs) == 0 &&
+	if len(seqCfg.Steps) == 0 && vis.Process == "" && vis.Pid == 0 &&
 		strings.TrimSpace(exp.Hotkey) == "" && strings.TrimSpace(exp.RecordHotkey) == "" && exp.RecordHideWindow == nil {
 		m.showHint("导入失败：文件里没有任何可导入的脚本配置", true)
 		return

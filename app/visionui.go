@@ -9,7 +9,7 @@ import (
 	"github.com/energye/lcl/types/colors"
 )
 
-// ---------- 识图走位界面：绑定窗口 / 框选坐标区 / 学习字形 / 校准移动 ----------
+// ---------- 识图走位界面：绑定窗口 / 框选坐标区 / 校准移动 ----------
 
 // initVisionUI 在脚本面板里创建「走到坐标」专用的控件，平时隐藏
 func (m *TForm1) initVisionUI(parent lcl.IWinControl) {
@@ -21,7 +21,7 @@ func (m *TForm1) initVisionUI(parent lcl.IWinControl) {
 	m.BtnMoveCalib.SetShowHint(true)
 	m.LabelVisionState = m.seqLabel(parent, "", 260, 253, 124)
 	m.LabelVisionState.Font().SetColor(colors.RGBToColor(110, 110, 110))
-	m.LabelVisionState.SetHint("OCR 实时坐标（约 1.5 秒刷新；模板模式 0.5 秒）")
+	m.LabelVisionState.SetHint("OCR 实时坐标（约 1.5 秒刷新）")
 	m.LabelVisionState.SetShowHint(true)
 	for _, c := range []lcl.IWinControl{m.BtnVisionPick, m.BtnMoveCalib} {
 		c.SetVisible(false)
@@ -29,7 +29,7 @@ func (m *TForm1) initVisionUI(parent lcl.IWinControl) {
 	m.LabelVisionState.SetVisible(false)
 
 	m.visionStateTimer = lcl.NewTimer(m)
-	m.visionStateTimer.SetInterval(500)
+	m.visionStateTimer.SetInterval(1500)
 	m.visionStateTimer.SetOnTimer(func(lcl.IObject) { m.refreshVisionLiveState() })
 
 	m.bindTimer = lcl.NewTimer(m)
@@ -56,13 +56,8 @@ func (m *TForm1) initVisionUI(parent lcl.IWinControl) {
 // applyVisionConfig 载入配置里的识图设置
 func (m *TForm1) applyVisionConfig(v visionConfig) {
 	m.vision = v.normalized()
-	m.glyphPending = nil
 	if m.visionStateTimer != nil {
-		if m.vision.useOCR() {
-			m.visionStateTimer.SetInterval(1500) // OCR 比模板慢，空闲时降低刷新频率
-		} else {
-			m.visionStateTimer.SetInterval(500)
-		}
+		m.visionStateTimer.SetInterval(1500) // OCR 空闲时降低刷新频率
 	}
 	setMessageTarget(m.vision.Process, m.vision.Pid)
 	m.updateRouteTargetUI()
@@ -83,9 +78,6 @@ func (m *TForm1) updateVisionUI(isMove bool) {
 	}
 	m.BtnVisionPick.SetVisible(isMove)
 	m.BtnMoveCalib.SetVisible(isMove)
-	if m.BtnGlyphImport != nil {
-		m.BtnGlyphImport.SetVisible(isMove && !m.vision.useOCR())
-	}
 	m.LabelVisionState.SetVisible(isMove)
 	if m.visionStateTimer != nil {
 		if isMove {
@@ -140,7 +132,6 @@ func (m *TForm1) bindGameWindow() {
 	if !m.scriptIdle("绑定窗口") {
 		return
 	}
-	m.abortGlyphLearning()
 	m.bindLeft = 3
 	m.showHint("3 秒后绑定当前前台窗口：请先切到游戏（别最小化）", false)
 	m.bindTimer.SetEnabled(true)
@@ -165,10 +156,9 @@ func (m *TForm1) onBindTick() {
 	m.vision.Process = strings.ToLower(exe)
 	m.vision.Pid = pid
 	m.vision.WinTitle = title
-	// 换了窗口：坐标区和移动校准作废，字形模板可以复用
+	// 换了窗口：坐标区和移动校准作废
 	m.vision.RegionX, m.vision.RegionY, m.vision.RegionW, m.vision.RegionH = 0, 0, 0, 0
 	m.vision.Calibrated = false
-	m.glyphPending = nil
 	m.persistVision()
 	setMessageTarget(m.vision.Process, m.vision.Pid)
 	m.updateRouteTargetUI()
@@ -184,7 +174,7 @@ func (m *TForm1) onBindTick() {
 	m.showNotice("已绑定游戏窗口：" + name)
 }
 
-// ---------- 框选坐标区并学习字形 ----------
+// ---------- 框选坐标区 ----------
 
 func (m *TForm1) startRegionPickFlow() {
 	if !m.scriptIdle("框选坐标区") {
@@ -194,7 +184,6 @@ func (m *TForm1) startRegionPickFlow() {
 		m.showHint("先「绑定窗口」，再框选坐标区", true)
 		return
 	}
-	m.abortGlyphLearning()
 	m.regionPickKind = 1
 	m.regionLeft = 3
 	m.showHint("3 秒后框选坐标区：请切到游戏，把鼠标移到坐标数字附近", false)
@@ -257,7 +246,7 @@ func (m *TForm1) onPickPollTick() {
 	m.completeRegionPick(info)
 }
 
-// completeRegionPick 把屏幕拖框换算成窗口客户区坐标，保存区域并立即切出字形
+// completeRegionPick 把屏幕拖框换算成窗口客户区坐标并保存区域
 func (m *TForm1) completeRegionPick(info regionPickInfo) {
 	minX, maxX := info.X1, info.X2
 	if minX > maxX {
@@ -306,49 +295,8 @@ func (m *TForm1) completeRegionPick(info regionPickInfo) {
 	}
 	m.vision.RegionX, m.vision.RegionY, m.vision.RegionW, m.vision.RegionH = rx, ry, w, h
 	m.persistVision()
-	m.stopGlyphHarvest("")
 	slogf("坐标区已设置：客户区 (%d,%d) %d×%d", rx, ry, w, h)
-	if m.vision.useOCR() {
-		m.glyphPending = nil
-		m.showNotice("坐标区已保存：使用本地 OCR 识别坐标（无需学习字形）")
-		return
-	}
-
-	img, err := captureClientRegion(hwnd, rx, ry, w, h)
-	if err != nil {
-		m.glyphPending = nil
-		m.showHint("区域已保存，但抓图失败："+err.Error(), true)
-		return
-	}
-	fg, bw, bh := binarizeRegion(img)
-	segs := splitGlyphs(fg, bw, bh)
-	m.glyphPending = segs
-	if len(segs) == 0 {
-		m.showHint("区域已保存，但没切出字形：把框收窄到只剩坐标数字再试一次", true)
-		return
-	}
-	if m.vision.missingDigits() == "" {
-		// 数字模板已齐：框里的地图名等无关字形一律忽略，不再进入逐字学习
-		m.glyphPending = nil
-		m.showNotice("坐标区已保存：识别会以冒号取左右数字，地图名等无关字形自动忽略")
-		return
-	}
-	// 数字还缺：只把“数字大小”的字形拿去学习（中文/图标通常更宽更高），
-	// 避免配对时字数对不上
-	var learnSegs []glyphSeg
-	for _, seg := range segs {
-		if seg.W <= 9 && seg.H <= 14 {
-			learnSegs = append(learnSegs, seg)
-		}
-	}
-	if len(learnSegs) == 0 {
-		learnSegs = segs
-	}
-	m.glyphPending = learnSegs
-	m.hintHoldTill = time.Now().Add(10 * time.Second)
-	cx, cy := ox+rx+w/2, oy+ry+h/2
-	m.openGlyphPrompt(fmt.Sprintf("已切出 %d 个字形：输入游戏里此刻显示的坐标（如 123:456），回车学习", len(learnSegs)), cx, cy)
-	m.showHint(fmt.Sprintf("已切出 %d 个字形：在弹出的置顶小条里输入游戏当前显示的坐标（回车保存）", len(learnSegs)), false)
+	m.showNotice("坐标区已保存：使用本地 OCR 识别坐标")
 }
 
 // ---------- 移动校准 ----------
@@ -361,28 +309,25 @@ func (m *TForm1) startMoveCalibration() {
 		m.showHint("先「绑定窗口」并框选坐标区", true)
 		return
 	}
-	if !m.vision.coordsReady() {
+	if !m.vision.regionReady() {
 		m.showHint("先「框选坐标位置」坐标区，再校准移动", true)
 		return
 	}
-	if m.vision.useOCR() {
-		if _, err := DefaultOCREngine(); err != nil {
-			m.showHint("本地 OCR 初始化失败："+err.Error(), true)
-			return
-		}
-		if inputRouteCurrent() == routeMessage {
-			if messageTargetBound() {
-				if msg := ocrPreflightTargetWindow(m.vision.Process, m.vision.Pid); msg != "" {
-					m.showHint(msg, true)
-					return
-				}
-			} else {
-				m.showHint("OCR 校准需要目标画面可见：窗口消息模式请先绑定窗口并切到游戏前台", true)
+	if _, err := DefaultOCREngine(); err != nil {
+		m.showHint("本地 OCR 初始化失败："+err.Error(), true)
+		return
+	}
+	if inputRouteCurrent() == routeMessage {
+		if messageTargetBound() {
+			if msg := ocrPreflightTargetWindow(m.vision.Process, m.vision.Pid); msg != "" {
+				m.showHint(msg, true)
 				return
 			}
+		} else {
+			m.showHint("OCR 校准需要目标画面可见：窗口消息模式请先绑定窗口并切到游戏前台", true)
+			return
 		}
 	}
-	m.abortGlyphLearning()
 	m.calibLeft = 3
 	m.showHint("3 秒后自动校准移动：请切到游戏，让角色站在开阔地面，期间不要动鼠标", false)
 	m.calibTimer.SetEnabled(true)
@@ -456,17 +401,11 @@ func (m *TForm1) visionStatusText() string {
 	if v.Process == "" && v.Pid == 0 {
 		return "自动走到坐标：先按「输入方式」行右侧的「绑定窗口」（3 秒后取当前前台窗口）"
 	}
-	if !v.coordsReady() {
+	if !v.regionReady() {
 		return "自动走到坐标：按「框选坐标位置」圈住坐标数字"
 	}
-	if v.useOCR() {
-		if !v.Calibrated {
-			return "自动走到坐标：OCR 坐标已就绪，点「校准移动」"
-		}
-		return ""
-	}
-	if len(v.Glyphs) == 0 {
-		return "自动走到坐标：点「导入模板」导入数字模板，或「框选坐标位置」学习"
+	if !v.Calibrated {
+		return "自动走到坐标：OCR 坐标已就绪，点「校准移动」"
 	}
 	return ""
 }

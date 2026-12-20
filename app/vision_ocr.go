@@ -27,26 +27,24 @@ func ocrCoordFingerprint(img *image.Gray, v visionConfig) [32]byte {
 	return key
 }
 
-// readScreenCoords 坐标识别统一入口：默认本地 OCR，配置可回退到数字字形模板。
-func readScreenCoords(v visionConfig) (x, y int32, text string, err error) {
-	if v.useOCR() {
-		return readScreenCoordsOCR(v)
-	}
-	return readScreenCoordsTemplate(v)
-}
-
-func readScreenCoordsOCR(v visionConfig) (x, y int32, text string, err error) {
+// captureCoordsImage 截取已绑定窗口的坐标区灰度图（不跑 OCR）。
+func captureCoordsImage(v visionConfig) (*image.Gray, error) {
 	if v.Process == "" && v.Pid == 0 {
-		return 0, 0, "", fmt.Errorf("还没绑定游戏窗口")
+		return nil, fmt.Errorf("还没绑定游戏窗口")
 	}
 	if !v.regionReady() {
-		return 0, 0, "", fmt.Errorf("还没框选坐标区")
+		return nil, fmt.Errorf("还没框选坐标区")
 	}
 	hwnd, err := findProcessWindow(v.Process, v.Pid)
 	if err != nil {
-		return 0, 0, "", err
+		return nil, err
 	}
-	img, err := captureClientRegion(hwnd, v.RegionX, v.RegionY, v.RegionW, v.RegionH)
+	return captureClientRegion(hwnd, v.RegionX, v.RegionY, v.RegionW, v.RegionH)
+}
+
+// readScreenCoords 截取坐标区并用本地 OCR 识别当前 X/Y。
+func readScreenCoords(v visionConfig) (x, y int32, text string, err error) {
+	img, err := captureCoordsImage(v)
 	if err != nil {
 		return 0, 0, "", err
 	}

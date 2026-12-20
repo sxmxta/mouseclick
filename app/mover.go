@@ -25,7 +25,7 @@ const (
 	movePollTimeout  = 4500 * time.Millisecond
 	moveMarginPx     = 24 // 点击点离窗口边缘的最小距离
 	calibSleepChunk  = 40 * time.Millisecond
-	calibProbeWaitMs = 3200
+	calibProbeWaitMs = 5500 // OCR 单次识别较慢，给点击寻路留足移动+稳定时间
 )
 
 // moveEscapeOrder 卡住后 8 方向探测的顺序：先目标方向两侧各一档（+45°、-45°），
@@ -122,7 +122,7 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 
 	x0, y0, ok := readCoordsSettled(j, v, "读取初始坐标")
 	if !ok {
-		return fail("读不到当前坐标，先确认框选/字形都正常、游戏没被遮挡")
+		return fail("读不到当前坐标，先确认坐标区/OCR 正常、游戏没被遮挡")
 	}
 
 	hwnd, err := findProcessWindow(v.Process, v.Pid)
@@ -145,10 +145,6 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 	var got [4][2]float64
 	prevX, prevY := x0, y0
 	walkBtn := v.moveButton()
-	probeWaitMs := calibProbeWaitMs
-	if v.useOCR() {
-		probeWaitMs = 5500 // OCR 单次识别较慢，给点击寻路留足移动+稳定时间
-	}
 	for i, p := range probes {
 		j.setStatus(fmt.Sprintf("校准 %d/4：点击角色%s侧探针…", i+1, dirNames[i]))
 		if !messageModeCanRun() && !foregroundIsWindow(hwnd) {
@@ -157,7 +153,7 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 		if ok, reason := clickClientPoint(j, hwnd, gx+p[0], gy+p[1], walkBtn); !ok {
 			return fail(reason)
 		}
-		nx, ny, changed, ok := waitCoordsChange(j, v, prevX, prevY, probeWaitMs)
+		nx, ny, changed, ok := waitCoordsChange(j, v, prevX, prevY, calibProbeWaitMs)
 		if !ok {
 			return fail("探针后读不到坐标，检查游戏是否切走/被遮挡")
 		}
@@ -174,7 +170,7 @@ func calibrateVision(j *calibJob, v visionConfig) calibResult {
 			if ok, reason := clickClientPoint(j, hwnd, gx+p[0], gy+p[1], other); !ok {
 				return fail(reason)
 			}
-			nx, ny, changed, ok = waitCoordsChange(j, v, prevX, prevY, probeWaitMs)
+			nx, ny, changed, ok = waitCoordsChange(j, v, prevX, prevY, calibProbeWaitMs)
 			if !ok {
 				return fail("探针后读不到坐标，检查游戏是否切走/被遮挡")
 			}
@@ -353,15 +349,15 @@ func messageModeCanRun() bool {
 
 // ---------- 走到坐标步骤执行 ----------
 
-// execMove 自动走到坐标入口：真实输入用「连点走位」（不停点地面、实时纠方向，
-// 不等每一段走完），消息模式用逐点模式
+// execMove 自动走到坐标入口：默认用 OCR 点击闭环（每步复核坐标）；
+// 配置 moveMode="hold" 时真实输入改用按住走位，消息模式退回逐点点击。
 func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
 	v := r.vision
 	if v.Process == "" && v.Pid == 0 {
 		r.moveFail("还没绑定游戏窗口（先在「输入方式」行点『绑定窗口』）")
 		return false
 	}
-	if !v.coordsReady() {
+	if !v.regionReady() {
 		r.moveFail("坐标区还没准备好（先『框选坐标位置』）")
 		return false
 	}
@@ -373,13 +369,13 @@ func (r *runner) execMove(stop <-chan struct{}, st seqStep) bool {
 		r.moveFail("目标坐标无效（X/Y 未设置），先编辑这一步再运行")
 		return false
 	}
-	if v.useOCR() {
-		return r.execMoveOCR(stop, st, v)
+	if v.moveModeHold() {
+		if inputRouteCurrent() == routeReal {
+			return r.execMoveHold(stop, st, v)
+		}
+		return r.execMoveClick(stop, st)
 	}
-	if inputRouteCurrent() == routeReal {
-		return r.execMoveHold(stop, st, v)
-	}
-	return r.execMoveClick(stop, st)
+	return r.execMoveOCR(stop, st, v)
 }
 
 // execMoveHold 按住走位（真实输入的唯一走位机制）：
@@ -769,7 +765,7 @@ func (r *runner) execMoveClick(stop <-chan struct{}, st seqStep) bool {
 		r.moveFail("还没绑定游戏窗口（先在「输入方式」行点『绑定窗口』）")
 		return false
 	}
-	if !v.coordsReady() {
+	if !v.regionReady() {
 		r.moveFail("坐标区还没准备好（先『框选坐标位置』）")
 		return false
 	}

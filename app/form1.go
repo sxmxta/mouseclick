@@ -175,7 +175,6 @@ type TForm1 struct {
 	calib            *calibJob
 	BtnVisionPick    lcl.IButton
 	BtnMoveCalib     lcl.IButton
-	BtnGlyphImport   lcl.IButton
 	LabelVisionState lcl.ILabel // 目标行右侧的实时识别坐标（走到坐标动作时显示）
 	visionStateTimer lcl.ITimer
 	bindTimer        lcl.ITimer
@@ -186,7 +185,6 @@ type TForm1 struct {
 	regionLeft       int
 	calibLeft        int
 	regionPickStart  time.Time
-	glyphPending     []glyphSeg
 	lastVisionStatus string // 底部识图引导文案（变化时写一次日志）
 	lastLiveNote     string // 实时识别失败原因（变化时写一次日志）
 
@@ -230,17 +228,6 @@ type TForm1 struct {
 	verifyBufW       int32
 	verifyBufH       int32
 	regionPickKind   int // 1=坐标区 2=校验区
-
-	// 字形学习：置顶输入条 + 连续采字
-	GlyphPrompt      lcl.IForm
-	GlyphPromptLabel lcl.ILabel
-	GlyphPromptEdit  lcl.IEdit
-	harvestTimer     lcl.ITimer
-	harvestActive    bool
-	harvestDeadline  time.Time
-	harvestSig       string
-	harvestStable    int
-	harvestErrs      int
 
 	// 连点模式的 OCR 停止条件（入口、设置窗口、配置草稿）
 	ocrConditionUI
@@ -624,7 +611,6 @@ func (m *TForm1) setMode(mode string) {
 		}
 	}
 	m.cancelCalib()
-	m.abortGlyphLearning()
 	m.hideOCRConditionSettings()
 	m.hideOCREngineSettings()
 	m.engine.clearOCRConditionStatus()
@@ -718,7 +704,6 @@ func (m *TForm1) toggle() {
 				m.showHint("请先添加至少一个步骤", true)
 				return
 			}
-			m.abortGlyphLearning()
 			m.hideOCRConditionSettings()
 			m.hideOCREngineSettings()
 			m.persistSequence()
@@ -768,7 +753,7 @@ func (m *TForm1) toggle() {
 	m.refreshUI()
 }
 
-// movePreflight 脚本里有走到坐标步骤时，启动前先确认绑定/坐标区/字形/校准都齐了，
+// movePreflight 脚本里有走到坐标步骤时，启动前先确认绑定/坐标区/OCR/校准都齐了，
 // 避免跑到一半才失败
 func (m *TForm1) movePreflight(steps []seqStep) string {
 	need := false
@@ -785,21 +770,19 @@ func (m *TForm1) movePreflight(steps []seqStep) string {
 	if v.Process == "" && v.Pid == 0 {
 		return "步骤里有自动走到坐标：先在「输入方式」行点「绑定窗口」"
 	}
-	if !v.coordsReady() {
+	if !v.regionReady() {
 		return "步骤里有自动走到坐标：先「框选坐标位置」坐标区"
 	}
-	if v.useOCR() {
-		if _, err := DefaultOCREngine(); err != nil {
-			return "步骤里有自动走到坐标：本地 OCR 初始化失败：" + err.Error()
-		}
-		if inputRouteCurrent() == routeMessage {
-			if messageTargetBound() {
-				if msg := ocrPreflightTargetWindow(v.Process, v.Pid); msg != "" {
-					return msg
-				}
-			} else {
-				return "OCR 走位需要目标画面可见：窗口消息模式请先绑定窗口并切到游戏前台"
+	if _, err := DefaultOCREngine(); err != nil {
+		return "步骤里有自动走到坐标：本地 OCR 初始化失败：" + err.Error()
+	}
+	if inputRouteCurrent() == routeMessage {
+		if messageTargetBound() {
+			if msg := ocrPreflightTargetWindow(v.Process, v.Pid); msg != "" {
+				return msg
 			}
+		} else {
+			return "OCR 走位需要目标画面可见：窗口消息模式请先绑定窗口并切到游戏前台"
 		}
 	}
 	if !v.Calibrated {
@@ -1086,10 +1069,6 @@ func (m *TForm1) refreshSeqHint(state runState, clicked int64) {
 		return
 	}
 	// 连续采字进行中：底部持续显示缺哪些数字
-	if state == stateStopped && m.harvestActive && !m.promptVisible() {
-		m.showHint(m.harvestStatusText(), false)
-		return
-	}
 	if state == stateStopped && !m.hintHoldTill.IsZero() && time.Now().Before(m.hintHoldTill) {
 		return // 停止状态下，刚录完 / 刚报错的提示多留一会儿
 	}

@@ -66,7 +66,6 @@ func (m *TForm1) startVerifyPickFlow() {
 	if !m.scriptIdle("框选校验区") {
 		return
 	}
-	m.abortGlyphLearning()
 	m.regionPickKind = 2
 	m.regionLeft = 3
 	m.showHint("3 秒后框选校验区：切到目标程序，拖框圈出动作后应该会变化的区域", false)

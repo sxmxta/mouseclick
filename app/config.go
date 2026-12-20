@@ -36,7 +36,7 @@ type appConfig struct {
 	InputMode        string             `json:"inputMode"`        // real=真实注入 / message=窗口消息
 	RecordHideWindow bool               `json:"recordHideWindow"` // 录制时是否把窗口最小化隐藏
 	Sequence         seqConfig          `json:"sequence"`         // 脚本（序列）模式
-	Vision           visionConfig       `json:"vision"`           // 识图走到坐标的绑定窗口 / 坐标区 / 字形 / 校准
+	Vision           visionConfig       `json:"vision"`           // 识图走到坐标的绑定窗口 / 坐标区 / 校准
 	OCRRegions       []ocrRegion        `json:"ocrRegions,omitempty"`
 	OCRCondition     ocrConditionConfig `json:"ocrCondition"`
 	OCR              ocrEngineSettings  `json:"ocr"`
