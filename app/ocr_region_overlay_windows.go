@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -178,7 +179,8 @@ const (
 )
 
 type ocrOvState struct {
-	hwnd uintptr
+	hwnd  uintptr
+	title string
 
 	vx, vy, vw, vh int32
 	bounds         image.Rectangle
@@ -237,6 +239,11 @@ func ocrOvSystemMetric(idx uintptr) int32 {
 // initial 非空且完整位于虚拟屏幕内时作为初始选框（用于重新框选）。
 // 返回 ok=true 表示确认并给出屏幕坐标区域；ok=false 表示取消（Esc/右键）。
 func pickRegionOverlay(initial *ocrRegion) (ocrRegion, bool, error) {
+	return pickRegionOverlayTitle(initial, "OCR 区域框选")
+}
+
+// pickRegionOverlayTitle 同 pickRegionOverlay，可指定遮罩窗口标题（坐标区/校验区等）。
+func pickRegionOverlayTitle(initial *ocrRegion, title string) (ocrRegion, bool, error) {
 	ocrOvOverlayRunningMu.Lock()
 	if ocrOvOverlayRunning {
 		ocrOvOverlayRunningMu.Unlock()
@@ -253,7 +260,7 @@ func pickRegionOverlay(initial *ocrRegion) (ocrRegion, bool, error) {
 	}()
 
 	ch := make(chan ocrOvOutcome, 1)
-	go ocrOverlayThread(initial, ch)
+	go ocrOverlayThread(initial, title, ch)
 	res := <-ch
 	return res.region, res.ok, res.err
 }
@@ -270,12 +277,12 @@ func cancelPickRegionOverlay() {
 	}
 }
 
-func ocrOverlayThread(initial *ocrRegion, out chan<- ocrOvOutcome) {
+func ocrOverlayThread(initial *ocrRegion, title string, out chan<- ocrOvOutcome) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	ocrOverlayEnableDPI()
 
-	st, err := newOCROvState(initial)
+	st, err := newOCROvState(initial, title)
 	if err != nil {
 		out <- ocrOvOutcome{err: err}
 		return
@@ -321,7 +328,7 @@ func ocrOverlayThread(initial *ocrRegion, out chan<- ocrOvOutcome) {
 	out <- ocrOvOutcome{}
 }
 
-func newOCROvState(initial *ocrRegion) (*ocrOvState, error) {
+func newOCROvState(initial *ocrRegion, title string) (*ocrOvState, error) {
 	vx := ocrOvSystemMetric(ocrOvSmXVirtual)
 	vy := ocrOvSystemMetric(ocrOvSmYVirtual)
 	vw := ocrOvSystemMetric(ocrOvSmCVirtual)
@@ -334,6 +341,7 @@ func newOCROvState(initial *ocrRegion) (*ocrOvState, error) {
 		vw, vh = 1280, 800
 	}
 	st := &ocrOvState{
+		title:  title,
 		vx:     vx,
 		vy:     vy,
 		vw:     vw,
@@ -487,7 +495,11 @@ func ocrOvCreateWindow(st *ocrOvState) (uintptr, error) {
 		return 0, err
 	}
 	hInst, _, _ := ocrOvProcGetModuleHandleW.Call(0)
-	title, err := syscall.UTF16PtrFromString("OCR 区域框选")
+	windowTitle := strings.TrimSpace(st.title)
+	if windowTitle == "" {
+		windowTitle = "区域框选"
+	}
+	title, err := syscall.UTF16PtrFromString(windowTitle)
 	if err != nil {
 		return 0, err
 	}

@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/energye/lcl/lcl"
 	"github.com/energye/lcl/types/colors"
@@ -36,16 +35,6 @@ func (m *TForm1) initVisionUI(parent lcl.IWinControl) {
 	m.bindTimer.SetInterval(1000)
 	m.bindTimer.SetEnabled(false)
 	m.bindTimer.SetOnTimer(func(lcl.IObject) { m.onBindTick() })
-
-	m.regionTimer = lcl.NewTimer(m)
-	m.regionTimer.SetInterval(1000)
-	m.regionTimer.SetEnabled(false)
-	m.regionTimer.SetOnTimer(func(lcl.IObject) { m.onRegionTick() })
-
-	m.pickPollTimer = lcl.NewTimer(m)
-	m.pickPollTimer.SetInterval(100)
-	m.pickPollTimer.SetEnabled(false)
-	m.pickPollTimer.SetOnTimer(func(lcl.IObject) { m.onPickPollTick() })
 
 	m.calibTimer = lcl.NewTimer(m)
 	m.calibTimer.SetInterval(1000)
@@ -93,7 +82,7 @@ func (m *TForm1) updateVisionUI(isMove bool) {
 	}
 	if isMove {
 		m.LabelRecKey.SetVisible(false)
-		m.LabelSeqTip.SetCaption("绑定 / 框选 / 校准都会先倒计时 3 秒")
+		m.LabelSeqTip.SetCaption("绑定 / 校准会先倒计时 3 秒；框选使用置顶遮罩")
 	} else {
 		m.LabelRecKey.SetCaption("录制热键")
 		m.LabelRecKey.SetVisible(true)
@@ -120,7 +109,7 @@ func (m *TForm1) scriptIdle(what string) bool {
 		m.showHint("正在校准移动，先等它结束（Esc 可取消）", true)
 		return false
 	}
-	if m.bindTimer.Enabled() || m.regionTimer.Enabled() || m.calibTimer.Enabled() || m.pickPollTimer.Enabled() {
+	if m.bindTimer.Enabled() || m.calibTimer.Enabled() {
 		return false
 	}
 	return true
@@ -174,7 +163,36 @@ func (m *TForm1) onBindTick() {
 	m.showNotice("已绑定游戏窗口：" + name)
 }
 
-// ---------- 框选坐标区 ----------
+// ---------- 框选坐标区（复用 OCR 条件的置顶遮罩） ----------
+
+// pickScreenRegion 隐藏主窗口 → 置顶遮罩框选 → 恢复主窗口；返回屏幕坐标区域。
+func (m *TForm1) pickScreenRegion(title string, initial *ocrRegion) (ocrRegion, bool) {
+	m.Hide()
+	region, ok, err := pickRegionOverlayTitle(initial, title)
+	m.Show()
+	m.BringToFront()
+	if err != nil {
+		m.showHint("框选失败："+err.Error(), true)
+		return ocrRegion{}, false
+	}
+	if !ok {
+		m.showHint("已取消框选", false)
+		return ocrRegion{}, false
+	}
+	return region, true
+}
+
+// visionRegionScreen 当前坐标区换算成屏幕坐标，作为重新框选的初始选框。
+func (m *TForm1) visionRegionScreen(hwnd uintptr) *ocrRegion {
+	if !m.vision.regionReady() {
+		return nil
+	}
+	ox, oy, ok := clientOrigin(hwnd)
+	if !ok {
+		return nil
+	}
+	return &ocrRegion{X: ox + m.vision.RegionX, Y: oy + m.vision.RegionY, W: m.vision.RegionW, H: m.vision.RegionH}
+}
 
 func (m *TForm1) startRegionPickFlow() {
 	if !m.scriptIdle("框选坐标区") {
@@ -184,88 +202,20 @@ func (m *TForm1) startRegionPickFlow() {
 		m.showHint("先「绑定窗口」，再框选坐标区", true)
 		return
 	}
-	m.regionPickKind = 1
-	m.regionLeft = 3
-	m.showHint("3 秒后框选坐标区：请切到游戏，把鼠标移到坐标数字附近", false)
-	m.regionTimer.SetEnabled(true)
-}
-
-func (m *TForm1) onRegionTick() {
-	if m.run.state() != stateStopped || m.recording {
-		m.regionTimer.SetEnabled(false)
-		return
-	}
-	m.regionLeft--
-	if m.regionLeft > 0 {
-		if m.regionPickKind == 2 {
-			m.showHint(fmt.Sprintf("%d 秒后框选校验区…", m.regionLeft), false)
-		} else {
-			m.showHint(fmt.Sprintf("%d 秒后框选坐标区…", m.regionLeft), false)
-		}
-		return
-	}
-	m.regionTimer.SetEnabled(false)
-	if !beginRegionPick() {
-		m.showHint("鼠标钩子安装失败，框选未开始", true)
-		return
-	}
-	m.regionPickStart = time.Now()
-	m.pickPollTimer.SetEnabled(true)
-	if m.regionPickKind == 2 {
-		m.showHint("请按住左键在目标程序里拖一个框，圈出动作后会变化的区域（松开结束）", false)
-	} else {
-		m.showHint("请在游戏里按住左键拖一个框，圈住坐标数字（松开结束）", false)
-	}
-}
-
-func (m *TForm1) onPickPollTick() {
-	if m.run.state() != stateStopped || m.recording {
-		endRegionPick()
-		m.pickPollTimer.SetEnabled(false)
-		return
-	}
-	info, active := pollRegionPick()
-	if !active {
-		m.pickPollTimer.SetEnabled(false)
-		return
-	}
-	if !info.Done {
-		if time.Since(m.regionPickStart) > 30*time.Second {
-			endRegionPick()
-			m.pickPollTimer.SetEnabled(false)
-			m.showHint("框选超时，重新点「框选坐标位置」", true)
-		}
-		return
-	}
-	endRegionPick()
-	m.pickPollTimer.SetEnabled(false)
-	if m.regionPickKind == 2 {
-		m.completeVerifyPick(info)
-		return
-	}
-	m.completeRegionPick(info)
-}
-
-// completeRegionPick 把屏幕拖框换算成窗口客户区坐标并保存区域
-func (m *TForm1) completeRegionPick(info regionPickInfo) {
-	minX, maxX := info.X1, info.X2
-	if minX > maxX {
-		minX, maxX = maxX, minX
-	}
-	minY, maxY := info.Y1, info.Y2
-	if minY > maxY {
-		minY, maxY = maxY, minY
-	}
-	w, h := maxX-minX, maxY-minY
-	if w < 4 || h < 4 {
-		m.showHint("框太小了，重新框一个稍大的范围（只圈坐标数字）", true)
-		return
-	}
 	hwnd, err := findProcessWindow(m.vision.Process, m.vision.Pid)
 	if err != nil {
-		m.showHint("区域未保存："+err.Error(), true)
+		m.showHint("框选失败："+err.Error(), true)
 		return
 	}
+	region, ok := m.pickScreenRegion("坐标区域框选", m.visionRegionScreen(hwnd))
+	if !ok {
+		return
+	}
+	m.applyVisionRegionScreen(hwnd, region)
+}
+
+// applyVisionRegionScreen 把屏幕选区换算成窗口客户区坐标并保存（超出部分裁剪）。
+func (m *TForm1) applyVisionRegionScreen(hwnd uintptr, region ocrRegion) {
 	ox, oy, ok := clientOrigin(hwnd)
 	if !ok {
 		m.showHint("取不到窗口位置，区域未保存", true)
@@ -276,26 +226,33 @@ func (m *TForm1) completeRegionPick(info regionPickInfo) {
 		m.showHint("取不到窗口尺寸，区域未保存", true)
 		return
 	}
-	rx, ry := minX-ox, minY-oy
-	if rx < 0 {
-		rx = 0
+	x, y := region.X-ox, region.Y-oy
+	w, h := region.W, region.H
+	if x < 0 {
+		w += x
+		x = 0
 	}
-	if ry < 0 {
-		ry = 0
+	if y < 0 {
+		h += y
+		y = 0
 	}
-	if rx+4 > cw || ry+4 > ch {
+	if x >= cw || y >= ch {
 		m.showHint("框选位置不在游戏窗口里，区域未保存", true)
 		return
 	}
-	if rx+w > cw {
-		w = cw - rx
+	if x+w > cw {
+		w = cw - x
 	}
-	if ry+h > ch {
-		h = ch - ry
+	if y+h > ch {
+		h = ch - y
 	}
-	m.vision.RegionX, m.vision.RegionY, m.vision.RegionW, m.vision.RegionH = rx, ry, w, h
+	if w < 4 || h < 4 {
+		m.showHint("框选位置不在游戏窗口里，区域未保存", true)
+		return
+	}
+	m.vision.RegionX, m.vision.RegionY, m.vision.RegionW, m.vision.RegionH = x, y, w, h
 	m.persistVision()
-	slogf("坐标区已设置：客户区 (%d,%d) %d×%d", rx, ry, w, h)
+	slogf("坐标区已设置：客户区 (%d,%d) %d×%d", x, y, w, h)
 	m.showNotice("坐标区已保存：使用本地 OCR 识别坐标")
 }
 
@@ -383,15 +340,8 @@ func (m *TForm1) cancelCalib() {
 	if m.bindTimer != nil {
 		m.bindTimer.SetEnabled(false)
 	}
-	if m.regionTimer != nil {
-		m.regionTimer.SetEnabled(false)
-	}
 	if m.calibTimer != nil {
 		m.calibTimer.SetEnabled(false)
-	}
-	if m.pickPollTimer != nil && m.pickPollTimer.Enabled() {
-		endRegionPick()
-		m.pickPollTimer.SetEnabled(false)
 	}
 }
 

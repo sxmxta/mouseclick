@@ -73,8 +73,8 @@ func (m *TForm1) openOCREngineSettings() {
 		return
 	}
 	if m.recording || lclTimerActive(m.recTimer) || m.pickLeft > 0 ||
-		lclTimerActive(m.bindTimer) || lclTimerActive(m.regionTimer) ||
-		lclTimerActive(m.calibTimer) || lclTimerActive(m.pickPollTimer) {
+		lclTimerActive(m.bindTimer) ||
+		lclTimerActive(m.calibTimer) {
 		m.showHint("正在录制/取点/框选，请等当前操作结束再打开 OCR 引擎设置", true)
 		return
 	}
@@ -83,6 +83,8 @@ func (m *TForm1) openOCREngineSettings() {
 	m.setOCREngineError("", false)
 	if m.gpuDownloading {
 		m.setOCREngineStatus("正在下载 GPU 运行库…", false)
+	} else if !ocrLocalComponentsReady() {
+		m.setOCREngineStatus("OCR 组件：未安装（首次使用会自动下载，或点下方「导入 OCR 组件…」）", false)
 	} else if provider, note := OCRExecutionProviderInfo(); provider != "" {
 		text := "当前引擎：" + provider
 		if note != "" {
@@ -141,19 +143,20 @@ func (m *TForm1) ensureOCREngineSettings() {
 	m.ocrEngineGPU.SetHint("勾选后保存会自动下载 GPU 运行库（约 25MB）；识别模型与 CPU 共用，不需要单独设置模型目录")
 	m.ocrEngineGPU.SetShowHint(true)
 
-	gpuTip := m.seqLabel(p, "勾选后点「保存并应用」会自动从清华镜像下载 DirectML 运行库（约 25MB）；模型与 CPU 共用 mouseclick/ocr。", 12, 140, ocrEngineFormWidth-24)
+	gpuTip := m.seqLabel(p, "默认版不内嵌模型/运行时：首次使用 OCR 会自动下载约 46MB；离线可点「导入 OCR 组件…」选 zip。GPU 勾选后另需下载 DirectML 运行库。", 12, 140, ocrEngineFormWidth-24)
 	gpuTip.Font().SetColor(colors.RGBToColor(110, 110, 110))
 	gpuTip.SetWordWrap(true)
-	gpuTip.SetHeight(30)
+	gpuTip.SetHeight(32)
 
-	m.ocrEngineStatus = m.seqLabel(p, "当前引擎：未加载", 12, 176, ocrEngineFormWidth-24)
+	m.ocrEngineStatus = m.seqLabel(p, "当前引擎：未加载", 12, 180, ocrEngineFormWidth-24)
 	m.ocrEngineStatus.Font().SetColor(colors.RGBToColor(110, 110, 110))
 	m.ocrEngineStatus.SetWordWrap(true)
-	m.ocrEngineStatus.SetHeight(32)
+	m.ocrEngineStatus.SetHeight(30)
 
-	m.ocrEngineError = m.seqLabel(p, "", 12, 216, ocrEngineFormWidth-24)
+	m.ocrEngineError = m.seqLabel(p, "", 12, 214, ocrEngineFormWidth-24)
 	m.ocrEngineError.Font().SetColor(colors.RGBToColor(200, 60, 60))
 
+	m.seqButton(p, "导入 OCR 组件…", 218, 246, 120, 30, func(lcl.IObject) { m.importOCRComponents() })
 	m.seqButton(p, "关闭", 348, 246, 92, 30, func(lcl.IObject) { m.hideOCREngineSettings() })
 	m.seqButton(p, "保存并应用", 448, 246, 100, 30, func(lcl.IObject) { m.saveOCREngineSettings() })
 
@@ -448,4 +451,27 @@ func (m *TForm1) finishOCREngineDownload() {
 	m.gpuPending.UseGPU = true
 	m.setOCREngineStatus("GPU 运行库已下载，正在启用…", false)
 	m.applyAndSaveOCREngine(m.gpuPending)
+}
+
+// importOCRComponents 手动导入离线 OCR 组件 zip（模型/字典/CPU 运行库）。
+func (m *TForm1) importOCRComponents() {
+	if m.gpuDownloading {
+		m.setOCREngineError("正在下载 GPU 运行库，请稍候", true)
+		return
+	}
+	dlg := lcl.NewOpenDialog(m)
+	defer dlg.Free()
+	dlg.SetTitle("导入 OCR 组件")
+	dlg.SetFilter("OCR 组件包 (*.zip)|*.zip|所有文件 (*.*)|*.*")
+	if !dlg.Execute() {
+		return
+	}
+	if err := ocrImportComponentsZip(dlg.FileName()); err != nil {
+		m.setOCREngineError("导入失败："+err.Error(), true)
+		return
+	}
+	m.setOCREngineError("", false)
+	m.setOCREngineStatus("OCR 组件已导入：重启程序后生效", false)
+	slogf("OCR 组件已导入：%s", dlg.FileName())
+	m.showNotice("OCR 组件已导入：重启程序后使用 OCR 会自动初始化")
 }

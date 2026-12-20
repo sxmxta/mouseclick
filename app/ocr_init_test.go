@@ -211,6 +211,9 @@ func TestOCRInitLifecycle(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("本地 OCR 运行时仅支持 Windows")
 	}
+	if !ocrEmbeddedModelsAvailable() || !ocrEmbeddedRuntimeAvailable() {
+		t.Skip("默认构建不内嵌模型/运行时；使用 go test -tags embedocr 覆盖")
+	}
 	if testing.Short() {
 		t.Skip("skip real embedded OCR initialization in -short mode")
 	}

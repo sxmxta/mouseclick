@@ -13,6 +13,9 @@ import (
 )
 
 func TestOCRDictEmbedded(t *testing.T) {
+	if len(ocrEmbeddedDictBytes) == 0 {
+		t.Skip("默认构建不内嵌字典；使用 go test -tags embedocr 覆盖")
+	}
 	d, err := ocrLoadEmbeddedDict()
 	if err != nil {
 		t.Fatalf("load embedded dict: %v", err)
@@ -102,12 +105,15 @@ func TestOCRConfigDefaultsAndMissingModelError(t *testing.T) {
 	if err == nil {
 		t.Fatal("NewOCREngine should fail for explicit missing model path")
 	}
-	if !strings.Contains(err.Error(), "内嵌") || !strings.Contains(err.Error(), "-WithModels") {
-		t.Errorf("explicit missing-model error should mention embedded fallback and setup script, got: %v", err)
+	if !strings.Contains(err.Error(), "-WithModels") || !strings.Contains(err.Error(), "默认 OCR 目录") {
+		t.Errorf("explicit missing-model error should mention default dir and setup script, got: %v", err)
 	}
 }
 
 func TestOCREmbeddedModelsExtraction(t *testing.T) {
+	if !ocrEmbeddedModelsAvailable() {
+		t.Skip("默认构建不内嵌模型；使用 go test -tags embedocr 覆盖")
+	}
 	if len(ocrEmbeddedDetBytes) < 1<<20 {
 		t.Fatalf("embedded det model too small: %d bytes", len(ocrEmbeddedDetBytes))
 	}
@@ -211,6 +217,9 @@ func TestOCREmbeddedModelsExtraction(t *testing.T) {
 func TestOCREmbeddedRuntimeExtraction(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("LOCALAPPDATA redirection and embedded runtime DLLs are Windows-specific")
+	}
+	if !ocrEmbeddedRuntimeAvailable() {
+		t.Skip("默认构建不内嵌 ONNX Runtime；使用 go test -tags embedocr 覆盖")
 	}
 	if len(ocrEmbeddedORTBytes) < 1<<20 {
 		t.Fatalf("embedded onnxruntime.dll too small: %d bytes", len(ocrEmbeddedORTBytes))

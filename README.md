@@ -118,7 +118,7 @@
 点击、长按、拖拽、滚轮、按键这些步骤默认只知道"命令发出去了"，不知道目标是否真的响应。要给某一步加保证：
 
 1. 在列表里选中该步骤，勾选「生效校验」；
-2. 点「框选校验区」，3 秒倒计时后到目标程序里拖框，圈住**只有该动作才会改变**的区域（例如 NPC 对话框弹出位置、血量数字、计数文字）；避免用会自行闪烁/飘字的装饰区域；
+2. 点「框选校验区」，在置顶遮罩里拖框圈住**只有该动作才会改变**的区域（例如 NPC 对话框弹出位置、血量数字、计数文字），回车/双击确认，Esc/右键取消；避免用会自行闪烁/飘字的装饰区域；
 3. 「重试」填 0–3（默认 1）：执行后 1.2 秒内校验区变化像素不足阈值判为没生效（常规 2%，小区域小笔迹按≥4 像素且≥0.1% 放宽并复核一次），重试该步；全部失败则停止脚本并红字提示"第 N 步：画面校验未通过"；
 4. 点「保存本步」。步骤列表里会显示"· 校验"标记。
 
@@ -148,7 +148,7 @@ JSON 顶层字段：`app`、`kind`、`version`、`exportedAt`、`inputMode`、`h
 首次使用按顺序做一次（都在「动作 = 自动走到坐标」的面板里）。**绑定窗口、框选坐标位置、校准移动都是全局一份，所有「自动走到坐标」步骤共用**；每一步只单独保存目标 X/Y、误差、超时秒和间隔。
 
 1. **绑定窗口**：在「输入方式」行右侧点「绑定窗口」，3 秒倒计时内切到游戏窗口。
-2. **框选坐标位置**：3 秒倒计时后回到游戏，按住左键拖一个框，只圈坐标数字（位数会变多，左右留半个字余量）。OCR 会自动识别，目标行右侧显示「实时坐标: 326:322」（约 1.5 秒刷新）；首次识别会自动初始化 OCR 引擎。
+2. **框选坐标位置**：点按钮后屏幕出现置顶框选遮罩（主窗口自动隐藏），拖拽选框圈住坐标数字（可拖动、8 个手柄缩放；位数会变多，左右留半个字余量），回车/双击确认，Esc/右键取消。OCR 会自动识别，目标行右侧显示「实时坐标: 326:322」（约 1.5 秒刷新）；首次识别会自动初始化 OCR 引擎。
 3. **校准移动**：点「校准移动」，3 秒倒计时后自动在角色附近点 4 个方向（右、上、左、下），用坐标变化拟合「屏幕像素 ↔ 坐标」矩阵和角色锚点。校准会检查四个方向的位移是否相近，被墙/水/NPC 挡住会提示换开阔地重来；鼠标键默认左键，第一针不走会自动改试右键。
 4. **目标与参数**：目标 X/Y 填目的地，「误差」是允许的坐标偏差（默认 0；点击寻路容易过冲时建议 1–2），「间隔」是到位后歇多久，「超时秒」0 = 不限。
 
@@ -193,7 +193,7 @@ JSON 顶层字段：`app`、`kind`、`version`、`exportedAt`、`inputMode`、`h
 
 **模型与 CPU 共用。** CPU 和 GPU 用的是同一套 `det.onnx` / `rec.onnx` / `ppocrv6_dict.txt`，都放在默认的 `%LOCALAPPDATA%\mouseclick\ocr`（可用 `MOUSECLICK_OCR_DIR` 覆盖）；换 medium/large 模型时把文件放进这个目录即可，不需要在界面里设置，GPU 也不会重复下载模型。
 
-**GPU（DirectML）**：内嵌的 ONNX Runtime 是 CPU 版；勾选「使用 GPU」并点「保存并应用」后，如果还没有 GPU 运行库，会自动从清华 PyPI 镜像下载 `onnxruntime-directml` 1.22.0 的 wheel（约 25MB），解出 `onnxruntime.dll`、`DirectML.dll` 和 VC++ 运行库到 `%LOCALAPPDATA%\mouseclick\runtime\gpu`，然后自动启用。下载需要联网，完成后离线可用。
+**GPU（DirectML）**：默认的 ONNX Runtime 是 CPU 版（首次使用时下载；`-tags embedocr` 构建会内嵌）；勾选「使用 GPU」并点「保存并应用」后，如果还没有 GPU 运行库，会自动从清华 PyPI 镜像下载 `onnxruntime-directml` 1.22.0 的 wheel（约 25MB），解出 `onnxruntime.dll`、`DirectML.dll` 和 VC++ 运行库到 `%LOCALAPPDATA%\mouseclick\runtime\gpu`，然后自动启用。下载需要联网，完成后离线可用。
 - 运行库与 CPU 的 `onnxruntime.dll` 同名，所以单独放在 `runtime\gpu` 子目录，不会覆盖 CPU 运行时；模型仍然共用 `mouseclick/ocr`。
 - 如果本次已经加载过 CPU 运行时，切换 GPU 运行库需要重启程序才生效；状态栏会提示。
 - DirectML 不可用（系统太旧/驱动不支持/下载损坏）时会自动回退 CPU，并在状态栏说明；取消勾选 GPU 即恢复 CPU，不需要删除下载的文件。
@@ -201,7 +201,7 @@ JSON 顶层字段：`app`、`kind`、`version`、`exportedAt`、`inputMode`、`h
 
 **新机器 / 换机注意事项**
 
-- OCR 模型、字典和 CPU 版 ONNX Runtime 都内嵌在 `mouseclick.exe` 里；新机器不需要安装 Python、ONNX Runtime 或模型文件，首次使用 OCR 时自动释放到 `%LOCALAPPDATA%\mouseclick\ocr` 和 `runtime`，并写入一次性完成标记。
+- 默认构建首次使用 OCR 时自动下载模型、字典和 CPU 版 ONNX Runtime 到 `%LOCALAPPDATA%\mouseclick\ocr` 和 `runtime`（也可导入离线 zip）；`-tags embedocr` 构建则把这些资源内嵌进 exe。新机器不需要安装 Python。
 - GPU 运行库是可选的：勾选 GPU 并保存时才会联网下载到 `runtime\gpu`，识别模型仍然与 CPU 共用。下载失败或 DirectML 不可用会自动回退 CPU，不影响基本 OCR。
 - 从旧机器复制 `config.json` 时，如果里面的 GPU 运行库路径在新机器上不存在，启动时会自动清空该路径并回退 CPU；打开「OCR 引擎设置」保存一次即可重新下载。
 - 程序本身仍需要原有的 LCL/ENERGY 运行时 `libenergy-amd64.dll` 放在 exe 同目录；这不是 OCR 新增的依赖。
@@ -255,15 +255,15 @@ main.go
             ├─ app/vision.go      坐标文本解析、校准矩阵与 OCR 失败截图
             ├─ app/mover.go       自动走到坐标：三点校准矩阵、闭环点击走位
             ├─ app/ocr*.go        本地通用 OCR（PP-OCRv6 ONNX；检测 / 预处理 / CTC 解码）
-            ├─ app/ocr_assets.go  内嵌资源接入，首次使用时释放模型与运行时到缓存目录
+            ├─ app/ocr_assets.go  内嵌资源接入（VC++ 运行库；embedocr 模式含模型/运行时）
+            ├─ app/ocr_components.go OCR 组件下载 / 离线导入 / SHA-256 校验
             ├─ app/ocr_ort_windows.go  purego 动态加载 onnxruntime.dll（无需 CGO）
             ├─ app/ocr_condition*.go  连点 OCR 停止条件（解析 / 规则评估 / 指纹缓存 / 检查器 / 设置窗口）
             ├─ app/ocr_engine_ui.go  OCR 引擎设置（识别档位 / GPU 自动下载）
-            ├─ app/ocr_region_overlay_windows.go 类 QQ 截图的置顶框选区遮罩
+            ├─ app/ocr_region_overlay_windows.go 类 QQ 截图的置顶框选区遮罩（OCR 条件 / 坐标区 / 校验区共用）
             ├─ app/visionui.go    绑定窗口 / 框选坐标区 / 校准移动
             ├─ app/verifyui.go    生效校验行（勾选 / 框选校验区 / 重试次数）
             ├─ app/capture_windows.go 按进程找窗口、BitBlt / PrintWindow 截屏
-            ├─ app/hookpick_windows.go 框选坐标区用的鼠标钩子
             └─ app/input_windows.go / hotkey_windows.go / admin_windows.go
                  └─ SendInput / RegisterHotKey / WH_KEYBOARD_LL 全局热键 / UAC 提权重启
 ```
@@ -303,58 +303,61 @@ go vet ./...
 项目内置了纯本地的通用文字识别能力，不调用任何云服务，也不上传图片：
 
 - 使用 PP-OCRv6 ONNX 模型完成 **文字检测 + 行识别**；官方档位有 tiny / small / medium（没有单独命名为 “mobile” 的模型），这里默认使用面向移动端/桌面的 **small** 档。
-- **开箱即用、无需另下文件**：检测模型、识别模型、字典、ONNX Runtime 及其依赖的 VC++ 运行时 DLL 全部通过 `go:embed` 内嵌进 `mouseclick.exe`，首次调用 OCR 时自动释放到本地缓存目录后加载；完全离线运行。
-- **一次性初始化**：首次真正使用 OCR 时执行「释放模型/运行时 → 校验文件 → 加载并探测模型」流程；图形界面下会显示置顶的初始化进度窗口（可取消，成功后自动关闭）。完成后写入本地完成标记，以后启动/调用只直接加载引擎，不会重复释放或弹窗；标记缺失、资源版本或配置变化、文件缺失/损坏时会自动重新初始化或修复。
-- 推理通过内嵌的 `onnxruntime.dll` 完成，Go 侧用 `purego` 动态加载，保持 `CGO_ENABLED=0`，兼容 Go 1.20。
+- **默认构建不内嵌模型、字典和 ONNX Runtime**：首次使用 OCR 时自动从 Paddle 官方源与清华 PyPI 镜像下载到本地缓存（约 46MB），也可以在「OCR 引擎设置 → 导入 OCR 组件…」选择离线 zip；VC++ 运行时 DLL 仍内嵌（约 0.9MB）。
+- **可选自包含构建**：`go build -tags embedocr` 会把模型/字典/CPU 运行时重新内嵌，生成离线单文件版（exe 约 59MB）；默认构建 exe 约 12MB。
+- **一次性初始化**：首次真正使用 OCR 时执行「检查/安装组件 → 校验文件 → 加载并探测模型」流程；图形界面下会显示置顶的初始化/下载进度窗口（可取消）。完成后写入本地完成标记，以后启动/调用只直接加载引擎。
+- 推理通过 `onnxruntime.dll` 完成，Go 侧用 `purego` 动态加载，保持 `CGO_ENABLED=0`，兼容 Go 1.20。
 - 输入接受任意 `image.Image`；输出每行文字、置信度和原图坐标系中的矩形框。
 - 这是独立于「自动走到坐标」坐标识别的通用 OCR 接口，现已用于自动走到坐标和连点模式的「OCR 停止条件」，后续也可在脚本、截图识字等场景复用。
 
-### 1. 内嵌资源、首次初始化与提示窗口
+### 1. 资源安装、首次初始化与提示窗口
 
-正常使用不需要运行任何下载脚本，也不需要单独放置模型或 DLL。程序第一次调用 OCR 时会把内嵌资源原子释放到：
+默认构建第一次调用 OCR 时，会把组件安装/校验到：
 
 ```text
 %LOCALAPPDATA%\mouseclick\ocr\
   det.onnx                         # PP-OCRv6 small 检测模型（约 9.9 MB）
   rec.onnx                         # PP-OCRv6 small 识别模型（约 21.2 MB）
+  ppocrv6_dict.txt                 # 从 rec 模型包 inference.yml 提取的字典（18708 字）
 
 %LOCALAPPDATA%\mouseclick\runtime\
   .ocr-init.json                   # 一次性初始化完成标记（校验通过后才写入）
-  onnxruntime.dll                  # ONNX Runtime 1.22.0（约 14.9 MB）
+  onnxruntime.dll                  # CPU 版 ONNX Runtime 1.22.0（约 14.9 MB）
   onnxruntime_providers_shared.dll
-  msvcp140.dll / msvcp140_1.dll    # VC++ 2015-2022 运行时依赖
+  msvcp140.dll / msvcp140_1.dll    # VC++ 2015-2022 运行时依赖（内嵌释放）
   vcruntime140.dll / vcruntime140_1.dll
 ```
 
-- 首次识别会多花一点写文件时间并占用约 47 MB 磁盘缓存；不调用 OCR 就没有释放、校验或弹窗开销。
-- 内嵌字典（18708 字，`resources/ocr/ppocrv6_dict.txt`）直接从程序内存读取，不落盘。
-- 首次初始化按阶段执行：释放检测/识别模型 → 准备 ONNX Runtime 及 VC++ 运行库 → 校验模型、字典与运行时文件完整 → 加载模型并探测输出；全部成功后才写入 `.ocr-init.json`。
+- 联网安装约 46MB（检测 10MB、识别 21MB、运行时 15MB）；下载文件按固定 SHA-256 校验，模型包中断/镜像异常会报错并可在下次重试。
+- **手动导入**：在「OCR 引擎设置 → 导入 OCR 组件…」选择 zip；zip 内按文件名查找 `det.onnx`、`rec.onnx`、`ppocrv6_dict.txt`、`onnxruntime.dll`、`onnxruntime_providers_shared.dll`（允许带目录层级），模型与字典会再次校验。
+- 首次初始化按阶段执行：检查/下载组件 → 准备检测/识别模型 → 准备 ONNX Runtime 及 VC++ 运行库 → 校验文件完整 → 加载模型并探测输出；全部成功后才写入 `.ocr-init.json`。
 - 图形界面（LCL 应用已初始化）中会显示独立线程驱动的原生 Win32 置顶进度窗口，展示当前阶段、详情和进度条，并提供「取消 / 关闭」按钮；成功后自动隐藏窗口并继续本次 OCR。失败时窗口保留并显示错误原因，关闭后可直接重试；取消会在阶段间生效且不执行本次识别。无界面环境（例如 `go test`）会自动跳过提示窗口。
 - 初始化失败或取消不会写入完成标记（并会清除旧标记），下次调用会重新初始化；不会把失败状态当成已初始化。
-- 同进程并发调用共享同一次初始化流程：只释放一次、只弹一个窗口；成功时等待方随后各自加载自己的引擎，失败时共享同一错误，后续调用可重试。
+- 同进程并发调用共享同一次初始化流程：只下载/安装一次、只弹一个窗口；成功时等待方随后各自加载自己的引擎，失败时共享同一错误，后续调用可重试。
+- 手动导入时如果 ONNX Runtime 已经加载，会提示先重启程序（Windows 会锁定已加载的 DLL）。
 
-**完成标记与自动修复。** `.ocr-init.json` 记录标记格式版本、内嵌资源版本、配置键（模型目录、检测/识别模型路径、字典路径、运行时选择）以及关键文件的路径和大小。后续启动/调用只有当标记有效、资源版本与配置一致且所有列出的文件仍存在且大小匹配时，才跳过释放、文件校验与提示窗口，直接加载引擎。以下情况会触发重新初始化：
+**完成标记与自动修复。** `.ocr-init.json` 记录标记格式版本、资源版本、配置键（模型目录、检测/识别模型路径、字典路径、运行时选择）以及关键文件的路径和大小。后续启动/调用只有当标记有效、资源版本与配置一致且所有列出的文件仍存在且大小匹配时，才跳过文件校验与提示窗口，直接加载引擎。以下情况会触发重新初始化：
 
-- 标记缺失、损坏，或标记格式版本 / 内嵌资源版本变化；
+- 标记缺失、损坏，或标记格式版本 / 资源版本变化；
 - 模型目录、模型/字典路径或运行时选择等配置变化；
 - 标记列出的模型、字典或运行时文件缺失、被截断或大小变化；
-- 文件大小未变但内容损坏：直接加载失败会自动进入初始化，默认缓存中的损坏模型会用内嵌模型重新释放并重试加载；应用自管的运行时缓存会按内容校验并修复缺失或损坏的 DLL。
+- `-tags embedocr` 构建中，文件大小未变但内容损坏：加载失败会用内嵌模型重新释放并重试；默认构建下载的模型/运行库损坏时，重新导入或删除对应文件后重试即可重新下载。
 
 注意：
 
-- 释放模型时用同目录临时文件 + 重命名，避免并发或中途失败留下半个文件；释放阶段不会覆盖已有的非空自定义模型，但**默认路径**的模型若加载失败会被内嵌模型修复。显式填写的 `DetModel` / `RecModel` 路径永远不会被覆盖，加载失败只报错。
-- 运行时缓存目录由程序管理：已存在的文件若大小或内容与内嵌版本不一致（例如损坏或旧版本），会在释放/修复时被替换；显式通过 `RuntimePath` / `ONNXRUNTIME_LIB_PATH` 或外部搜索找到的运行时不会被改写。
-- 完成标记校验只做轻量的存在性与大小检查；完整加载与模型探测仍会执行，因此同大小损坏也能在加载失败时通过再次初始化被修复。
+- 安装模型时用同目录临时文件 + 重命名，避免并发或中途失败留下半个文件；不会覆盖已有的非空外部模型，但**默认路径**的模型缺失/损坏会重新下载（默认构建）或用内嵌模型修复（embedocr 构建）。显式填写的 `DetModel` / `RecModel` 路径永远不会被覆盖，加载失败只报错。
+- 默认运行时缓存目录由程序管理：VC++ DLL 从内嵌资源补齐；下载/导入的 `onnxruntime.dll` 与 `providers_shared` 按存在性和大小校验。
+- 完成标记校验只做轻量的存在性与大小检查；完整加载与模型探测仍会执行，因此同大小损坏也能在加载失败时被发现。
 
-**可选：外部文件覆盖 / 更新。** 运行时按以下优先级查找外部 `onnxruntime.dll`：`OCRConfig.RuntimePath` → 环境变量 `ONNXRUNTIME_LIB_PATH` → 程序 exe 同目录 → 模型目录 → 默认 OCR 目录 → 默认运行时目录 → 应用数据目录 → 系统 PATH；都找不到才释放内嵌版本。模型目录默认是 `%LOCALAPPDATA%\mouseclick\ocr`（可用环境变量 `MOUSECLICK_OCR_DIR` 覆盖，该目录需可写）；其中已有非空的 `det.onnx` / `rec.onnx` / `ppocrv6_dict.txt` 会优先使用。
+**可选：外部文件覆盖 / 更新。** 运行时按以下优先级查找外部 `onnxruntime.dll`：`OCRConfig.RuntimePath` → 环境变量 `ONNXRUNTIME_LIB_PATH` → 程序 exe 同目录 → 模型目录 → 默认 OCR 目录 → 默认运行时目录 → 应用数据目录 → 系统 PATH；都找不到时才自动下载/使用内嵌版本。模型目录默认是 `%LOCALAPPDATA%\mouseclick\ocr`（可用环境变量 `MOUSECLICK_OCR_DIR` 覆盖，该目录需可写）；其中已有非空的 `det.onnx` / `rec.onnx` / `ppocrv6_dict.txt` 会优先使用。
 
-需要替换成其他模型（如 tiny / medium）或更新运行时，可选用脚本下载外部文件：
+需要替换成其他模型（如 tiny / medium）或离线准备组件，可选用脚本下载：
 
 ```powershell
-# 仅下载外部 onnxruntime.dll 到 %LOCALAPPDATA%\mouseclick\ocr（一般无需执行）
+# 仅下载 CPU 版 onnxruntime.dll 到 %LOCALAPPDATA%\mouseclick\ocr
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\fetch-ocr.ps1
 
-# 同时下载外部 det.onnx / rec.onnx / ppocrv6_dict.txt
+# 同时下载 det.onnx / rec.onnx（字典从 rec 模型包的 inference.yml 自动提取）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\fetch-ocr.ps1 -WithModels
 
 # 重新下载覆盖已有文件 / 安装到其他目录
@@ -362,16 +365,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\fetch-ocr.ps1 -For
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\fetch-ocr.ps1 -DestDir D:\mouseclick-ocr
 ```
 
-`-DetUrl` / `-RecUrl` / `-DictUrl` / `-RuntimeUrl` 支持 HTTP(S) 地址，也支持本地文件路径（便于内网离线分发）。
+`-DetUrl` / `-RecUrl` / `-RuntimeUrl` 支持 HTTP(S) 地址，也支持本地文件路径（便于内网离线分发）。把该目录压成 zip 即可用「导入 OCR 组件…」离线安装。
 
 注意：
 
-- `resources/ocr/` 下的 `det.onnx`、`rec.onnx`、`ppocrv6_dict.txt`、`embed.go` 和 `runtime/` 下的运行时 DLL 是源码的一部分，需随源码一起保存；其他位置的 `*.onnx`、`onnxruntime*.dll` 被 `.gitignore` 忽略。内嵌声明集中在 `resources/ocr/embed.go`，不把大资源放在 `app/` 代码目录。
-- 内嵌模型 + 运行时的总体积约 47 MB，因此当前 `mouseclick.exe` 约 53 MB（基础程序约 6 MB）；`app/ocr_assets.go` 会在启动时保留通用 OCR 接口引用，防止未接入界面时被链接器裁剪。
-- 显式填写 `OCRConfig.DetModel` / `RecModel` 时不会回退到内嵌模型，文件缺失会直接报错，也不会被自动修复覆盖；默认路径缺失才会释放内嵌模型。
+- `resources/ocr/` 下的 `det.onnx`、`rec.onnx`、`ppocrv6_dict.txt` 和 `runtime/onnxruntime.dll` 只用于 `-tags embedocr` 自包含构建与内嵌资源测试；默认构建不把它们编进 exe。VC++ 运行时 DLL 在所有构建中都内嵌。
+- 默认构建 `mouseclick.exe` 约 12MB；`-tags embedocr` 约 59MB。`app/ocr_assets.go` 会在启动时保留通用 OCR 接口引用，防止未接入界面时被链接器裁剪。
+- 显式填写 `OCRConfig.DetModel` / `RecModel` 时不会回退到下载/内嵌模型，文件缺失会直接报错；显式指定识别模型时还需提供匹配的字典。
 - 如果换用 tiny（或自定义）模型，需要同时通过 `OCRConfig.DictPath` 或模型目录的 `ppocrv6_dict.txt` 提供与模型类别数匹配的字典；字典类别数与模型输出不一致时，创建引擎阶段会直接报错说明。
-- 更新内嵌模型/运行时或更换配置后，旧完成标记会因资源版本/配置键不匹配而失效，下次使用会自动重新执行初始化并弹一次提示窗口。
-- onnxruntime.dll 的依赖优先从释放目录同目录解析（`LoadLibraryExW` + `LOAD_WITH_ALTERED_SEARCH_PATH`），所以内嵌的 `providers_shared` 和 VC++ 运行时 DLL 无需安装到系统目录；其余 `KERNEL32`、`dxgi` 等由 Windows 系统提供。
+- 更新下载/导入的组件或更换配置后，旧完成标记会因资源版本/配置键不匹配而失效，下次使用会自动重新校验并弹一次提示窗口。
+- onnxruntime.dll 的依赖优先从所在目录解析（`LoadLibraryExW` + `LOAD_WITH_ALTERED_SEARCH_PATH`），所以 `providers_shared` 和内嵌的 VC++ 运行时 DLL 无需安装到系统目录。
 
 ### 2. Go 接口
 
@@ -396,7 +399,7 @@ for _, line := range lines {
 line, err := engine.RecognizeLine(cropImg)
 ```
 
-不想自己管理引擎时，可用包级懒加载默认接口（首次调用自动释放内嵌资源并加载，失败不会缓存，可直接重试）：
+不想自己管理引擎时，可用包级懒加载默认接口（首次调用自动安装/加载组件，失败不会缓存，可直接重试）：
 
 ```go
 lines, err := app.OCRRecognizeImage(img)          // 整图识别
@@ -410,9 +413,9 @@ err = app.CloseDefaultOCREngine()                 // 需要释放会话或重建
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `ModelDir` | `%LOCALAPPDATA%\mouseclick\ocr` | 模型缓存/外部模型目录，需可写；空值读取 `MOUSECLICK_OCR_DIR` |
-| `DetModel` / `RecModel` | `ModelDir/det.onnx`、`ModelDir/rec.onnx` | 可分别指定模型文件；默认路径缺失时释放内嵌模型，显式指定缺失则报错 |
+| `DetModel` / `RecModel` | `ModelDir/det.onnx`、`ModelDir/rec.onnx` | 可分别指定模型文件；默认路径缺失时自动下载（embedocr 构建释放内嵌模型），显式指定缺失则报错 |
 | `DictPath` | 模型目录 `ppocrv6_dict.txt` 或内置字典 | 识别字典 |
-| `RuntimePath` | 自动查找并释放内嵌运行时 | 外部 `onnxruntime.dll` 路径；空值优先 `ONNXRUNTIME_LIB_PATH`，找不到则释放内嵌版本 |
+| `RuntimePath` | 自动查找/下载 | 外部 `onnxruntime.dll` 路径；空值优先 `ONNXRUNTIME_LIB_PATH`，找不到则下载 CPU 版（embedocr 构建释放内嵌版本） |
 | `Threads` | 运行时默认 | >0 时设置 ONNX Runtime 单算子线程数 |
 | `MaxSideLen` | `960` | 检测输入最长边上限 |
 | `DetThreshold` | `0.2` | 检测概率图二值化阈值 |
@@ -422,23 +425,33 @@ err = app.CloseDefaultOCREngine()                 // 需要释放会话或重建
 | `DetMinBoxSide` | `3` | 候选框最小边；负数关闭该过滤 |
 | `RecMaxWidth` | `3200` | 识别输入最大宽度 |
 
-同一个 `OCREngine` 可复用多次识别，构造时只加载一次模型；`Close` 可重复调用。默认引擎会在首次 `Recognize` 时按需加载，因此不影响程序启动速度。`OCRDefaultDir()` 返回默认模型目录，`OCRDefaultRuntimeDir()` 返回内嵌运行时的释放目录。
+同一个 `OCREngine` 可复用多次识别，构造时只加载一次模型；`Close` 可重复调用。默认引擎会在首次 `Recognize` 时按需安装并加载，因此不影响程序启动速度。`OCRDefaultDir()` 返回默认模型目录，`OCRDefaultRuntimeDir()` 返回运行时缓存目录。
 
 ### 3. 测试
 
-单元测试（字典、CTC 解码、检测后处理、预处理、配置校验、内嵌模型与运行时释放/修复、初始化标记校验、初始化生命周期与并发共享、原生提示窗口状态）不需要任何本地模型或 DLL 文件，且在无界面测试进程中自动跳过提示窗口：
+单元测试（字典、CTC 解码、检测后处理、预处理、配置校验、初始化标记、原生提示窗口状态等）不需要本地模型或 DLL；默认构建会自动跳过内嵌资源/生命周期测试。需要覆盖内嵌释放与完整初始化时加 `-tags embedocr`：
 
 ```powershell
 go test ./app -run TestOCR -v
+
+# 覆盖内嵌模型/运行时的释放、修复与完整初始化生命周期
+go test -tags embedocr ./app -run TestOCR -v
 ```
 
-其中 `TestOCRInitLifecycle` 会在子进程中用临时 `LOCALAPPDATA` 验证首次初始化、完成标记跳过重复初始化、资源版本/配置变化失效、模型缺失/截断/同大小损坏修复、并发共享与失败重试；`TestOCRInitPromptWindow` 验证提示窗口的显示、进度更新、失败/成功/取消状态。
+其中 `TestOCRInitLifecycle`（需 `-tags embedocr`）会在子进程中用临时 `LOCALAPPDATA` 验证首次初始化、完成标记跳过重复初始化、资源版本/配置变化失效、模型缺失/截断/同大小损坏修复、并发共享与失败重试；`TestOCRInitPromptWindow` 验证提示窗口的显示、进度更新、失败/成功/取消状态。
 
-真实模型金标测试默认跳过；只需指定包含 `test3.png`、`menu.png` 的测试数据目录即可运行，测试会自动释放内嵌模型和内嵌 ONNX Runtime（可用全新的 `LOCALAPPDATA` 验证完全离线自包含）：
+真实模型金标测试默认跳过；指定包含 `test3.png`、`menu.png` 的测试数据目录即可运行。`-tags embedocr` 构建会自动释放内嵌模型和运行时；默认构建需先下载或导入 OCR 组件：
 
 ```powershell
 $env:MOUSECLICK_OCR_TESTDATA = "D:\path\to\ppocr-v6-go\testdata"
 go test ./app -run TestOCRIntegrationGolden -v
+```
+
+组件下载链路（真实下载约 46MB，验证 Paddle 模型、字典提取、清华 PyPI 运行时与 SHA-256）：
+
+```powershell
+$env:MOUSECLICK_OCR_DOWNLOAD_TEST = "1"
+go test ./app -run TestOCRComponentsDownloadIntegration -v -timeout 10m
 ```
 
 属性面板数据集测试默认不运行：先用脚本生成“属性名：+ 数值%”格式的面板图（绿色像素字、暗色纹理背景，模拟游戏实拍），再指定目录执行。`manifest.json` 记录每张图的真实属性/数值，测试按“属性名 + 等值比较”统计逐行准确率（当前 400 张基线 100%，低于 98.5% 判为失败）：
@@ -453,7 +466,7 @@ go test ./app -run TestOCRPanelDataset -v -count=1
 
 可用 `MOUSECLICK_OCR_PANEL_LIMIT` 只跑前 N 张，或 `MOUSECLICK_OCR_PANEL_GPU` 指向 GPU 运行库目录对比 DirectML。
 
-实现中的检测后处理、识别解码与字典布局参考并改写了 [`lib-x/ppocr-v6-go`](https://github.com/lib-x/ppocr-v6-go)（Apache-2.0）以及 PaddleOCR / PaddleX（Apache-2.0）的公开实现；模型与字典版权归 PaddlePaddle 项目所有。内嵌运行时为 ONNX Runtime 1.22.0（MIT）及其依赖的 Microsoft Visual C++ 2015-2022 运行时 DLL。
+实现中的检测后处理、识别解码与字典布局参考并改写了 [`lib-x/ppocr-v6-go`](https://github.com/lib-x/ppocr-v6-go)（Apache-2.0）以及 PaddleOCR / PaddleX（Apache-2.0）的公开实现；模型与字典版权归 PaddlePaddle 项目所有。运行时为 ONNX Runtime 1.22.0（MIT），VC++ 2015-2022 运行时 DLL 随程序内嵌。
 
 ## 配置记忆
 

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,19 @@ import (
 
 	ocrres "mouseclick/resources/ocr"
 )
+
+// errOCRComponentsMissing 表示默认构建没有内嵌模型/运行库，需要下载或手动导入。
+var errOCRComponentsMissing = errors.New("OCR 组件未安装")
+
+// ocrEmbeddedModelsAvailable 当前构建是否内嵌了检测/识别模型。
+func ocrEmbeddedModelsAvailable() bool {
+	return len(ocrEmbeddedDetBytes) > 0 && len(ocrEmbeddedRecBytes) > 0
+}
+
+// ocrEmbeddedRuntimeAvailable 当前构建是否内嵌了 ONNX Runtime。
+func ocrEmbeddedRuntimeAvailable() bool {
+	return len(ocrEmbeddedORTBytes) > 0
+}
 
 // PP-OCRv6 内嵌资源本体位于 resources/ocr，由 resources/ocr 包通过 go:embed 编入：
 //   - det.onnx：PP-OCRv6_small_det_onnx_infer/inference.onnx（约 10 MB）
@@ -95,10 +109,10 @@ func ocrEnsureModelFile(path string, explicit bool, embedded []byte, label strin
 	}
 
 	if explicit {
-		return fmt.Errorf("OCR %s文件不存在或不可读：%s。请检查路径，或留空对应 OCRConfig 字段使用内嵌的 PP-OCRv6 small 模型（也可运行 scripts/fetch-ocr.ps1 -WithModels 下载外部模型）", label, path)
+		return fmt.Errorf("OCR %s文件不存在或不可读：%s。请检查路径，或留空对应 OCRConfig 字段使用默认 OCR 目录（也可运行 scripts/fetch-ocr.ps1 -WithModels 下载外部模型）", label, path)
 	}
 	if len(embedded) == 0 {
-		return fmt.Errorf("OCR %s缺失且没有可用的内嵌模型：%s。%s", label, path, ocrSetupHint)
+		return fmt.Errorf("%w：缺少%s（%s）。请联网下载 OCR 组件，或在 OCR 引擎设置里手动导入", errOCRComponentsMissing, label, path)
 	}
 	return ocrExtractEmbeddedFile(path, embedded, label)
 }
@@ -107,7 +121,7 @@ func ocrEnsureModelFile(path string, explicit bool, embedded []byte, label strin
 // 返回 onnxruntime.dll 的完整路径。已有且大小一致的文件直接复用。
 func ocrExtractEmbeddedRuntime() (string, error) {
 	if len(ocrEmbeddedORTBytes) == 0 {
-		return "", fmt.Errorf("当前程序没有内嵌 ONNX Runtime")
+		return "", fmt.Errorf("%w：当前构建没有内嵌 ONNX Runtime", errOCRComponentsMissing)
 	}
 	ocrExtractRuntimeMu.Lock()
 	defer ocrExtractRuntimeMu.Unlock()
@@ -115,7 +129,7 @@ func ocrExtractEmbeddedRuntime() (string, error) {
 	dir := OCRDefaultRuntimeDir()
 	for _, f := range ocrEmbeddedRuntimeFiles {
 		if len(f.Data) == 0 {
-			return "", fmt.Errorf("内嵌的 OCR 运行时文件为空：%s", f.Name)
+			continue
 		}
 		path := filepath.Join(dir, f.Name)
 		if err := ocrExtractEmbeddedFileMode(path, f.Data, f.Label, true); err != nil {
@@ -127,6 +141,26 @@ func ocrExtractEmbeddedRuntime() (string, error) {
 		return "", fmt.Errorf("释放内嵌 ONNX Runtime 后校验失败：%s", path)
 	}
 	return path, nil
+}
+
+// ocrInstallEmbeddedSupportDLLs 把内嵌的 VC++ 运行库补到指定运行库目录。
+// 默认构建不内嵌 ONNX Runtime，但仍内嵌这几个小 DLL，供下载/导入的运行时使用。
+func ocrInstallEmbeddedSupportDLLs(dir string) error {
+	support := map[string]ocrEmbeddedRuntimeFile{
+		"msvcp140.dll":       {Name: "msvcp140.dll", Label: "VC++ 运行时 msvcp140.dll", Data: ocrEmbeddedMSVCP140Bytes},
+		"msvcp140_1.dll":     {Name: "msvcp140_1.dll", Label: "VC++ 运行时 msvcp140_1.dll", Data: ocrEmbeddedMSVCP1401Bytes},
+		"vcruntime140.dll":   {Name: "vcruntime140.dll", Label: "VC++ 运行时 vcruntime140.dll", Data: ocrEmbeddedVCRUNTIME140Bytes},
+		"vcruntime140_1.dll": {Name: "vcruntime140_1.dll", Label: "VC++ 运行时 vcruntime140_1.dll", Data: ocrEmbeddedVCRUNTIME1401Bytes},
+	}
+	for name, f := range support {
+		if len(f.Data) == 0 {
+			continue
+		}
+		if err := ocrExtractEmbeddedFileMode(filepath.Join(dir, name), f.Data, f.Label, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ocrExtractEmbeddedFile 将内嵌字节写入目标路径。先写同目录临时文件再原子重命名，
@@ -149,7 +183,7 @@ func ocrReplaceEmbeddedFile(path string, data []byte, label string) error {
 // ocrRepairDefaultModelFile 在默认模型加载失败后，用内嵌模型替换内容不一致的默认缓存文件。
 // 显式指定的模型路径永不覆盖；文件已与内嵌模型完全一致时不做任何修改。
 func ocrRepairDefaultModelFile(path string, explicit bool, embedded []byte, label string) (bool, error) {
-	if explicit {
+	if explicit || len(embedded) == 0 {
 		return false, nil
 	}
 	if st, err := os.Stat(path); err == nil {

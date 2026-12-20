@@ -61,35 +61,26 @@ func (m *TForm1) updateVerifyInfo() {
 	m.LabelVerifyInfo.SetHint("")
 }
 
-// startVerifyPickFlow 3 秒倒计时后拖框选校验区（屏幕坐标，存进当前步骤）
+// startVerifyPickFlow 用置顶遮罩框选校验区（屏幕坐标，存进当前步骤）
 func (m *TForm1) startVerifyPickFlow() {
 	if !m.scriptIdle("框选校验区") {
 		return
 	}
-	m.regionPickKind = 2
-	m.regionLeft = 3
-	m.showHint("3 秒后框选校验区：切到目标程序，拖框圈出动作后应该会变化的区域", false)
-	m.regionTimer.SetEnabled(true)
-}
-
-// completeVerifyPick 校验区直接用屏幕坐标，不依赖绑定窗口
-func (m *TForm1) completeVerifyPick(info regionPickInfo) {
-	minX, maxX := info.X1, info.X2
-	if minX > maxX {
-		minX, maxX = maxX, minX
+	var initial *ocrRegion
+	if m.verifyBufW >= 4 && m.verifyBufH >= 4 {
+		initial = &ocrRegion{X: m.verifyBufX, Y: m.verifyBufY, W: m.verifyBufW, H: m.verifyBufH}
 	}
-	minY, maxY := info.Y1, info.Y2
-	if minY > maxY {
-		minY, maxY = maxY, minY
+	region, ok := m.pickScreenRegion("校验区域框选", initial)
+	if !ok {
+		return
 	}
-	w, h := maxX-minX, maxY-minY
-	if w < 4 || h < 4 {
+	if region.W < 4 || region.H < 4 {
 		m.showHint("校验框太小了，重试一次（圈住会变化的区域，例如对话框/数字）", true)
 		return
 	}
-	m.verifyBufX, m.verifyBufY, m.verifyBufW, m.verifyBufH = minX, minY, w, h
+	m.verifyBufX, m.verifyBufY, m.verifyBufW, m.verifyBufH = region.X, region.Y, region.W, region.H
 	m.CheckVerify.SetChecked(true)
 	m.updateVerifyInfo()
-	slogf("校验区已设置：屏幕 (%d,%d) %d×%d", minX, minY, w, h)
-	m.showNotice(fmt.Sprintf("校验区已设置：(%d,%d) %d×%d，动作后此区域没变化会重试", minX, minY, w, h))
+	slogf("校验区已设置：屏幕 (%d,%d) %d×%d", region.X, region.Y, region.W, region.H)
+	m.showNotice(fmt.Sprintf("校验区已设置：(%d,%d) %d×%d，动作后此区域没变化会重试", region.X, region.Y, region.W, region.H))
 }

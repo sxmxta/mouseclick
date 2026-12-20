@@ -122,7 +122,7 @@ func ocrPrecheckExplicitFiles(cfg OCRConfig, detExplicit, recExplicit bool) erro
 	}
 	if pref := ocrRuntimePreference(cfg); pref != "" {
 		if err := ocrCheckNonEmptyFile(pref, "运行时"); err != nil {
-			return fmt.Errorf("%v。请检查 RuntimePath / ONNXRUNTIME_LIB_PATH，或留空使用内嵌的 ONNX Runtime", err)
+			return fmt.Errorf("%v。请检查 RuntimePath / ONNXRUNTIME_LIB_PATH，或留空自动下载/使用默认运行时", err)
 		}
 	}
 	return nil
@@ -249,8 +249,15 @@ func ocrBuildInitMarker(cfg OCRConfig) (*ocrInitMarker, error) {
 	rtDir := filepath.Clean(filepath.Dir(runtimePath))
 	if strings.EqualFold(rtDir, filepath.Clean(OCRDefaultRuntimeDir())) {
 		for _, f := range ocrEmbeddedRuntimeFiles {
-			if err := add(filepath.Join(rtDir, f.Name), f.Label); err != nil {
-				return nil, err
+			p := filepath.Join(rtDir, f.Name)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 0 {
+				if err := add(p, f.Label); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if len(f.Data) > 0 {
+				return nil, fmt.Errorf("OCR 运行时文件缺失：%s", p)
 			}
 		}
 	} else {
@@ -315,7 +322,10 @@ func ocrVerifyInitializedFiles(cfg OCRConfig) error {
 			if err != nil {
 				return fmt.Errorf("OCR 运行时文件不可读：%s（%v）", p, err)
 			}
-			if st.IsDir() || st.Size() != int64(len(f.Data)) {
+			if st.IsDir() || st.Size() <= 0 {
+				return fmt.Errorf("OCR 运行时文件为空：%s", p)
+			}
+			if len(f.Data) > 0 && st.Size() != int64(len(f.Data)) {
 				return fmt.Errorf("OCR 运行时文件与内嵌版本不一致：%s（大小 %d，期望 %d）", p, st.Size(), len(f.Data))
 			}
 		}
@@ -396,6 +406,9 @@ func ocrRepairFailedModel(cfg OCRConfig, detExplicit, recExplicit bool, loadErr 
 // ocrManagedRuntimeNeedsRepair 判断当前进程已加载的默认运行时目录是否缺文件或大小异常。
 // 即使 ONNX Runtime 已在进程内加载，初始化阶段也需要把缺损坏的 DLL 缓存补齐后再写标记。
 func ocrManagedRuntimeNeedsRepair() bool {
+	if len(ocrEmbeddedORTBytes) == 0 {
+		return false // 默认构建没有内嵌运行时，损坏时由用户重新下载/导入
+	}
 	runtimePath := ocrRuntimeLoadedPath()
 	if runtimePath == "" {
 		return false
@@ -449,14 +462,22 @@ func ocrRunInitialization(cfg OCRConfig, detExplicit, recExplicit bool) (*OCREng
 		}
 	}
 
-	report(4, "正在释放 OCR 模型…", "首次使用需要把内嵌的 PP-OCRv6 检测/识别模型释放到本地缓存，请稍候…")
+	report(4, "正在检查 OCR 组件…", "检查模型与运行库；缺失时会自动下载，也可在 OCR 引擎设置里手动导入…")
+	if err := checkCanceled(); err != nil {
+		return fail(err)
+	}
+	if err := ocrInstallMissingComponents(&cfg, detExplicit, recExplicit, report, checkCanceled); err != nil {
+		return fail(err)
+	}
+
+	report(64, "正在准备 OCR 模型…", "检查并释放/校验 PP-OCRv6 检测与识别模型…")
 	if err := checkCanceled(); err != nil {
 		return fail(err)
 	}
 	if err := ocrEnsureModelFile(cfg.DetModel, detExplicit, ocrEmbeddedDetBytes, "检测模型"); err != nil {
 		return fail(err)
 	}
-	report(16, "正在释放 OCR 模型…", "检测模型已就绪，正在释放识别模型…")
+	report(66, "正在准备 OCR 模型…", "检测模型已就绪，正在准备识别模型…")
 	if err := checkCanceled(); err != nil {
 		return fail(err)
 	}
@@ -467,7 +488,7 @@ func ocrRunInitialization(cfg OCRConfig, detExplicit, recExplicit bool) (*OCREng
 		return fail(err)
 	}
 
-	report(30, "正在准备运行库…", "检查并释放 ONNX Runtime 及 VC++ 运行库，请稍候…")
+	report(68, "正在准备运行库…", "检查并释放 ONNX Runtime 及 VC++ 运行库，请稍候…")
 	if _, err := getORTRuntime(ocrRuntimePreference(cfg), cfg.ModelDir); err != nil {
 		return fail(err)
 	}
@@ -480,7 +501,7 @@ func ocrRunInitialization(cfg OCRConfig, detExplicit, recExplicit bool) (*OCREng
 		return fail(err)
 	}
 
-	report(52, "正在校验 OCR 文件…", "检查模型、字典与运行时文件是否完整…")
+	report(70, "正在校验 OCR 文件…", "检查模型、字典与运行时文件是否完整…")
 	if err := ocrVerifyInitializedFiles(cfg); err != nil {
 		return fail(err)
 	}
@@ -488,7 +509,7 @@ func ocrRunInitialization(cfg OCRConfig, detExplicit, recExplicit bool) (*OCREng
 		return fail(err)
 	}
 
-	report(68, "正在加载 OCR 模型…", "创建检测、识别会话并校验模型与字典匹配…")
+	report(72, "正在加载 OCR 模型…", "创建检测、识别会话并校验模型与字典匹配…")
 	engine, err := ocrLoadEngineWithProgress(cfg, func(percent int, detail string) {
 		report(percent, "正在加载 OCR 模型…", detail)
 	})

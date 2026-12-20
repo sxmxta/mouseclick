@@ -179,6 +179,10 @@ func findOCRDirectMLWheel(index, indexURL string) (string, string, error) {
 }
 
 func downloadOCRFile(rawURL, outPath, expectedSHA256 string, progress func(int)) error {
+	return downloadOCRFileLimit(rawURL, outPath, expectedSHA256, ocrDirectMLMaxWheelBytes, progress)
+}
+
+func downloadOCRFileLimit(rawURL, outPath, expectedSHA256 string, maxBytes int64, progress func(int)) error {
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
@@ -207,7 +211,7 @@ func downloadOCRFile(rawURL, outPath, expectedSHA256 string, progress func(int))
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
-			if written+int64(n) > ocrDirectMLMaxWheelBytes {
+			if written+int64(n) > maxBytes {
 				_ = f.Close()
 				return fmt.Errorf("下载文件过大")
 			}

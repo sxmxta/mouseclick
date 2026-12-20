@@ -85,10 +85,6 @@ var (
 						} else {
 							r.handleHookMessage(msg, &ev)
 						}
-					} else if isRec {
-						if p := currentRegionPicker(); p != nil {
-							p.handleMouseHook(msg, &ev)
-						}
 					}
 				}
 			}

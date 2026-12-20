@@ -1,22 +1,21 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$DestDir = "",
     [switch]$Force,
     [switch]$WithModels,
     [string]$DetUrl = "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_small_det_onnx_infer.tar",
     [string]$RecUrl = "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_small_rec_onnx_infer.tar",
-    [string]$DictUrl = "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/ppocrv6_dict.txt",
     [string]$RuntimeUrl = "https://pypi.tuna.tsinghua.edu.cn/packages/6d/6b/8267490476e8d4dd1883632c7e46a4634384c7ff1c35ae44edc8ab0bb7a9/onnxruntime-1.22.0-cp310-cp310-win_amd64.whl",
     [switch]$KeepTemp
 )
 
-# Optional helper: fetch external OCR files to override the embedded ones.
-# mouseclick.exe already embeds PP-OCRv6 small det/rec models, the dictionary and
-# the ONNX Runtime (+ VC++ runtime DLLs), and runs one-time initialization (with
-# a progress prompt in the GUI) on first OCR use, so running this script is
-# normally NOT required. By default it downloads only an
-# external onnxruntime.dll (for replacing/updating the embedded runtime); pass
-# -WithModels to also fetch external det.onnx / rec.onnx / ppocrv6_dict.txt.
+# Helper: prepare OCR components for offline install / external override.
+# The default mouseclick.exe does NOT embed models or the ONNX Runtime; it
+# downloads them on first OCR use, or imports an offline zip from
+# "OCR 引擎设置 -> 导入 OCR 组件...". This script prepares those files without
+# running the GUI. -WithModels downloads det.onnx / rec.onnx and extracts
+# ppocrv6_dict.txt from the rec model's inference.yml. Zip the destination
+# folder to create an importable offline package.
 # Nothing is uploaded; after running once, OCR works offline.
 # All URLs or local file paths are accepted for the -...Url parameters.
 
@@ -90,12 +89,17 @@ function Install-ModelTar {
         [string]$Label,
         [string]$Url,
         [string]$TargetPath,
-        [string]$TempRoot
+        [string]$TempRoot,
+        [string]$DictTarget = ""
     )
+    $needDict = -not [string]::IsNullOrWhiteSpace($DictTarget)
+    $dictReady = $needDict -and (Test-Path -LiteralPath $DictTarget -PathType Leaf) -and ((Get-Item -LiteralPath $DictTarget).Length -gt 0)
     if ((Test-Path -LiteralPath $TargetPath -PathType Leaf) -and (-not $Force)) {
         if ((Get-Item -LiteralPath $TargetPath).Length -gt 0) {
-            Write-Step "$Label already exists: $TargetPath (use -Force to re-download)"
-            return
+            if ((-not $needDict) -or $dictReady) {
+                Write-Step "$Label already exists: $TargetPath (use -Force to re-download)"
+                return
+            }
         }
     }
     $work = Join-Path $TempRoot $Label
@@ -106,27 +110,50 @@ function Install-ModelTar {
     Expand-TarArchive -Archive $archive -Destination $extractDir
     $onnx = Find-SingleFile -Root $extractDir -Name "inference.onnx"
     Copy-Item -LiteralPath $onnx -Destination $TargetPath -Force
+    if ($needDict) {
+        $yml = Find-SingleFile -Root $extractDir -Name "inference.yml"
+        Install-DictionaryFromYaml -Yaml $yml -TargetPath $DictTarget
+    }
     Write-Step "$Label installed: $TargetPath"
 }
 
-function Install-Dictionary {
+# Install-DictionaryFromYaml 从识别模型包的 inference.yml 提取 character_dict，
+# 按 PP-OCRv6 字典格式（每行一个字符，UTF-8 无 BOM）写入目标文件。
+function Install-DictionaryFromYaml {
     param(
-        [string]$Url,
-        [string]$TargetPath,
-        [string]$TempRoot
+        [string]$Yaml,
+        [string]$TargetPath
     )
-    if ((Test-Path -LiteralPath $TargetPath -PathType Leaf) -and (-not $Force)) {
-        if ((Get-Item -LiteralPath $TargetPath).Length -gt 0) {
-            Write-Step "Dictionary already exists: $TargetPath (use -Force to re-download)"
-            return
+    $lines = [System.IO.File]::ReadAllLines($Yaml, [System.Text.UTF8Encoding]::new($false))
+    $inDict = $false
+    $sb = New-Object System.Text.StringBuilder
+    $count = 0
+    foreach ($line in $lines) {
+        $left = $line.TrimStart([char[]]@(' ', "`t"))
+        if (-not $inDict) {
+            if ($left.StartsWith("character_dict:", [System.StringComparison]::Ordinal)) { $inDict = $true }
+            continue
         }
+        if ($left.Length -eq 0) { continue }
+        if (-not $left.StartsWith("- ", [System.StringComparison]::Ordinal)) { break }
+        $v = $left.Substring(2)
+        if ($v.Length -ge 2 -and $v[0] -eq "'" -and $v[$v.Length - 1] -eq "'") {
+            $v = $v.Substring(1, $v.Length - 2).Replace("''", "'")
+        } elseif ($v.Length -ge 2 -and $v[0] -eq '"' -and $v[$v.Length - 1] -eq '"') {
+            $v = $v.Substring(1, $v.Length - 2).Replace('\"', '"').Replace('\\', '\')
+        }
+        [void]$sb.Append($v).Append("`n")
+        $count++
     }
-    $work = Join-Path $TempRoot "dict"
-    New-Item -ItemType Directory -Force -Path $work | Out-Null
-    $tmp = Join-Path $work "ppocrv6_dict.txt"
-    Get-File -Source $Url -OutFile $tmp
-    Copy-Item -LiteralPath $tmp -Destination $TargetPath -Force
-    Write-Step "Dictionary installed: $TargetPath"
+    if ($count -eq 0) {
+        throw "character_dict was not found in $Yaml"
+    }
+    [System.IO.File]::WriteAllText($TargetPath, $sb.ToString(), [System.Text.UTF8Encoding]::new($false))
+    $size = (Get-Item -LiteralPath $TargetPath).Length
+    if ($size -ne 74947) {
+        throw "Dictionary size mismatch: $size bytes, expected 74947. The model package may have changed."
+    }
+    Write-Step "Dictionary installed: $TargetPath ($count chars)"
 }
 
 function Install-RuntimeDll {
@@ -203,11 +230,10 @@ try {
     Install-RuntimeDll -Url $RuntimeUrl -TargetDir $DestDir -TempRoot $tempRoot
     if ($WithModels) {
         Install-ModelTar -Label "PP-OCRv6 det" -Url $DetUrl -TargetPath $detTarget -TempRoot $tempRoot
-        Install-ModelTar -Label "PP-OCRv6 rec" -Url $RecUrl -TargetPath $recTarget -TempRoot $tempRoot
-        Install-Dictionary -Url $DictUrl -TargetPath $dictTarget -TempRoot $tempRoot
+        Install-ModelTar -Label "PP-OCRv6 rec" -Url $RecUrl -TargetPath $recTarget -TempRoot $tempRoot -DictTarget $dictTarget
     } else {
-        Write-Step "PP-OCRv6 models and ONNX Runtime are embedded in mouseclick.exe and released on first use."
-        Write-Step "Skip external model download (pass -WithModels to fetch det.onnx / rec.onnx / ppocrv6_dict.txt)."
+        Write-Step "Default mouseclick.exe downloads OCR components on first use."
+        Write-Step "Skip model download (pass -WithModels to prepare det.onnx / rec.onnx / ppocrv6_dict.txt for offline import)."
     }
 
     foreach ($p in $requiredFiles) {

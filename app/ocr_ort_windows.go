@@ -164,7 +164,7 @@ func getORTRuntime(preferredPath, modelDir string) (*ortRuntime, error) {
 		return rt, nil
 	}
 
-	msg := "未能加载 ONNX Runtime 动态库 onnxruntime.dll（内嵌运行时释放失败或不可用）；请确认默认运行时目录可写，或设置 ONNXRUNTIME_LIB_PATH / OCRConfig.RuntimePath 指定外部 onnxruntime.dll（也可运行 scripts/fetch-ocr.ps1 下载）"
+	msg := "未能加载 ONNX Runtime 动态库 onnxruntime.dll（没有内嵌运行时，下载/导入也可能未完成）；请联网重试，或在 OCR 引擎设置里点「导入 OCR 组件…」，也可设置 ONNXRUNTIME_LIB_PATH / OCRConfig.RuntimePath 指定外部 onnxruntime.dll"
 	if len(tried) > 0 {
 		msg += "。已尝试：" + strings.Join(tried, "；")
 	}

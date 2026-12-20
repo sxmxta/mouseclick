@@ -178,13 +178,9 @@ type TForm1 struct {
 	LabelVisionState lcl.ILabel // 目标行右侧的实时识别坐标（走到坐标动作时显示）
 	visionStateTimer lcl.ITimer
 	bindTimer        lcl.ITimer
-	regionTimer      lcl.ITimer
 	calibTimer       lcl.ITimer
-	pickPollTimer    lcl.ITimer
 	bindLeft         int
-	regionLeft       int
 	calibLeft        int
-	regionPickStart  time.Time
 	lastVisionStatus string // 底部识图引导文案（变化时写一次日志）
 	lastLiveNote     string // 实时识别失败原因（变化时写一次日志）
 
@@ -227,7 +223,6 @@ type TForm1 struct {
 	verifyBufY       int32
 	verifyBufW       int32
 	verifyBufH       int32
-	regionPickKind   int // 1=坐标区 2=校验区
 
 	// 连点模式的 OCR 停止条件（入口、设置窗口、配置草稿）
 	ocrConditionUI
@@ -1051,7 +1046,7 @@ func (m *TForm1) refreshSeqHint(state runState, clicked int64) {
 	if m.recording || m.recTimer.Enabled() {
 		return // 录制与倒计时期间保留录制提示
 	}
-	if m.bindTimer.Enabled() || m.regionTimer.Enabled() || m.calibTimer.Enabled() || m.pickPollTimer.Enabled() {
+	if m.bindTimer.Enabled() || m.calibTimer.Enabled() {
 		return // 绑定 / 框选 / 校准倒计时期间保留各自的提示
 	}
 	if m.calib != nil {

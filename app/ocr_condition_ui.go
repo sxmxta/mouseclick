@@ -371,8 +371,8 @@ func (m *TForm1) openOCRConditionSettings() {
 		return
 	}
 	if m.recording || lclTimerActive(m.recTimer) || m.pickLeft > 0 ||
-		lclTimerActive(m.bindTimer) || lclTimerActive(m.regionTimer) ||
-		lclTimerActive(m.calibTimer) || lclTimerActive(m.pickPollTimer) {
+		lclTimerActive(m.bindTimer) ||
+		lclTimerActive(m.calibTimer) {
 		m.showHint("正在录制/取点/框选，请等当前操作结束再打开 OCR 条件设置", true)
 		return
 	}
